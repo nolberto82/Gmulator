@@ -1,5 +1,7 @@
 ﻿using ImGuiNET;
 using rlImGui_cs;
+using Smb3Rando;
+using Gmulator.Randomizers.LADXR;
 using System.Numerics;
 using static Gmulator.Ui.Gui;
 
@@ -10,6 +12,17 @@ internal class GuiDeck : Gui
     private Dictionary<int, Action<int>> _tabActions;
     private bool[] _initial;
     private ImFontPtr _buttonFont;
+
+    public Dictionary<string, Action<string>> Randomizers { get; private set; }
+
+    public GuiDeck()
+    {
+        Randomizers = new()
+        {
+            ["Super Mario Bros. 3 (USA) (Rev A)"] = new Smb3Rando.Main().Start,
+            ["Legend of Zelda, The - Link's Awakening DX (USA, Europe) (SGB Enhanced) (GB Compatible)"] = new Randomizers.LADXR.Main().Start
+        };
+    }
 
     public override void Init(bool isdeck)
     {
@@ -82,6 +95,7 @@ internal class GuiDeck : Gui
         ImGui.SetNextWindowSize(new(vp.Size.X, vp.Size.Y));
         ImGui.SetNextWindowPos(new(0, 0));
         ImGui.Begin("Menu", NoScrollFlags | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoCollapse);
+
         if (ImGui.BeginTabBar("MainTabBar"))
         {
             for (int i = 0; i < MainEntries.Length; i++)
@@ -89,10 +103,12 @@ internal class GuiDeck : Gui
                 bool open = true;
                 ImGuiTabItemFlags flags = (int)TabIndex == i ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
 
+                ImGui.SetNextItemWidth(7 * 20);
                 if (ImGui.BeginTabItem(MainEntries[i], ref open, flags | ImGuiTabItemFlags.NoPushId))
                 {
                     _tabActions.TryGetValue(i, out Action<int> action);
-                    ImGui.SetNextWindowFocus();
+                    if (Raylib.IsWindowFocused())
+                        ImGui.SetNextWindowFocus();
                     ImGui.BeginChild($"tab_{i}", new(0, -_buttonFont.FontSize), ImGuiChildFlags.FrameStyle);
                     if (!_initial[i])
                     {
@@ -171,14 +187,22 @@ internal class GuiDeck : Gui
             }
             ImGui.PopStyleColor();
 
-
-
             if (ImGui.IsItemFocused())
             {
                 if (SelectedItem[index] != i)
                 {
                     SelectedItem[index] = i;
                 }
+            }
+        }
+
+        if (Raylib.IsGamepadButtonPressed(0, BtnY))
+        {
+            var name = GameFiles[SelectedItem[(int)Tab.Games]].Name;
+            var key = Path.GetFileNameWithoutExtension(name);
+            if (Randomizers.TryGetValue(key, out Action<string> value))
+            {
+                value(name);
             }
         }
     }
@@ -281,6 +305,23 @@ internal class GuiDeck : Gui
                 }
             }
 
+            if (ImGui.IsItemFocused())
+                SelectedItem[index] = i;
+        }
+    }
+
+    private void DrawRandomizers(int index)
+    {
+        for (int i = 0; i < Randomizers.Count; i++)
+        {
+            string name = Randomizers.Keys.ElementAt(i);
+            if (ImGui.Selectable(name, SelectedItem[index] == i))
+            {
+                if (ImGui.IsKeyPressed(ImGuiKey.GamepadFaceDown))
+                {
+                    Randomizers.Values.ElementAt(i)($"{RomDirectory}/Super Mario Bros. 3 (USA) (Rev A).nes");
+                }
+            }
             if (ImGui.IsItemFocused())
                 SelectedItem[index] = i;
         }

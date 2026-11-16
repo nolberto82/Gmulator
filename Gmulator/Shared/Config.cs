@@ -88,6 +88,9 @@ public class Config
         if (!Directory.Exists(ConfigDirectory))
             Directory.CreateDirectory(ConfigDirectory);
 
+        if (!Directory.Exists($"Rando"))
+            Directory.CreateDirectory($"Rando");
+
         if (!isdeck && !Directory.Exists(DebugDirectory))
             Directory.CreateDirectory(DebugDirectory);
     }

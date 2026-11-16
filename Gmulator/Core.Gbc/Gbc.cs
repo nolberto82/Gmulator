@@ -101,6 +101,7 @@ namespace Gmulator.Core.Gbc
 
         public override void Input()
         {
+            if (!Raylib.IsWindowFocused()) return;
             if (Raylib.IsGamepadAvailable(0))
                 Joypad.Update(IsScreenWindow, Ppu.FrameCounter);
         }

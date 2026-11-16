@@ -109,6 +109,7 @@ public class Nes : Emulator, IConsole
 
     public override void Input()
     {
+        if (!Raylib.IsWindowFocused()) return;
         if (Raylib.IsGamepadAvailable(0))
             Joypad1.Update(IsScreenWindow, Ppu.FrameCounter);
     }

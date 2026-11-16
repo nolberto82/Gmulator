@@ -51,6 +51,7 @@
 		<PackageReference Include="NLua" Version="1.7.9" />
 		<PackageReference Include="Raylib-cs" Version="8.0.0" />
 		<PackageReference Include="rlImgui-cs" Version="3.2.0" />
+		<PackageReference Include="System.IO.Hashing" Version="11.0.0-rc.3.26522.148" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -85,6 +86,12 @@
 		  <CopyToOutputDirectory>Never</CopyToOutputDirectory>
 		</None>
 		<None Update="imgui.ini">
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+		<None Update="Rando\Smb3Levels.json">
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+		<None Update="Rando\Smb3Worlds.json">
 		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>

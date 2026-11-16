@@ -1,13 +1,26 @@
-﻿namespace Gmulator;
+﻿using System.Runtime.InteropServices;
+
+namespace Gmulator;
 
 public partial class Program
 {
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint GetConsoleWindow();
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(nint hWnd, int nCmdShow);
+
+    private const int SW_HIDE = 0;
+    private const int SW_SHOW = 5;
+
     [STAThread]
     private static void Main()
     {
         if (Environment.CurrentDirectory == "C:\\WINDOWS\\system32")
             Directory.SetCurrentDirectory($"{AppContext.BaseDirectory}");
-        
+
+
+
 #if DECKDEBUG || DECKRELEASE
         GuiDeck Gui = new();
         Gui.Init(true);
@@ -21,5 +34,16 @@ public partial class Program
 
 #endif
     }
+
+    private static void CheckForCmdWindow()
+    {
+#if DEBUG || DECKDEBUG
+        ShowWindow(GetConsoleWindow(), SW_SHOW);
+#else
+        ShowWindow(GetConsoleWindow(), SW_HIDE);
+#endif
+    }
 }
+
+
 

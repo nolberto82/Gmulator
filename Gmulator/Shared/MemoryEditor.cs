@@ -47,7 +47,6 @@ public unsafe class MemoryEditor
     private int GotoAddr;
     private int HighlightMin, HighlightMax;
     private readonly ImGuiDataType PreviewDataType;
-    private int _bpAddr;
 
     private record Sizes
     {

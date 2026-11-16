@@ -156,7 +156,10 @@ public class Emulator
 
     public virtual void Update() { }
 
-    public virtual void Input() { }
+    public virtual void Input() 
+    { 
+
+    }
 
     public virtual void Close()
     {
@@ -291,13 +294,13 @@ public class Emulator
             }
         }
 
-        if (Cheats.Count > 0)
-            SaveCheats(name);
+        //if (Cheats.Count > 0)
+        //    SaveCheats(name);
     }
 
     public virtual void SaveCheats(string filename)
     {
-        if (Cheats == null || Cheats.Count == 0) return;
+        if (Cheats == null || Cheats.Count == 0 || filename == string.Empty) return;
         var cheats = Cheats.Values.DistinctBy(c => c.Description).ToList();
         var chtfile = Path.GetFullPath(@$"{CheatDirectory}/{Path.GetFileNameWithoutExtension(filename)}.cht");
         using var sw = new StreamWriter(new FileStream(chtfile, FileMode.Create, FileAccess.Write, FileShare.Write));

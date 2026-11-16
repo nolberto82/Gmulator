@@ -6,8 +6,6 @@ using ImGuiNET;
 using rlImGui_cs;
 using System.Data;
 using System.Diagnostics;
-using System.Numerics;
-using System.Reflection;
 using Font = Raylib_cs.Font;
 
 namespace Gmulator.Ui;
@@ -75,6 +73,8 @@ public abstract class Gui
 
     public virtual void Update(bool isdeck)
     {
+        if (!Raylib.IsWindowFocused()) return;
+
         if (Raylib.IsGamepadButtonPressed(0, GamepadButton.LeftTrigger2))
             Open(Emulator.Config);
 
@@ -461,6 +461,24 @@ public abstract class Gui
         //Emulator.Config?.Save(filename);
         Opened = false;
         ResetGame(CurrentName = filename);
+        var filepath = $"{CheatDirectory}/{Path.GetFileNameWithoutExtension(filename)}.cht";
+        if (!File.Exists(filepath))
+        {
+            if (filename.Contains("LADXR"))
+            {
+                LoadCheats($"{CheatDirectory}/ladxr.cht");
+                LoadLua($"{CheatDirectory}/ladxr.lua");
+            }
+            else if (filename.Contains("alttpr_"))
+            {
+                LoadCheats($"{CheatDirectory}/alttpr.cht");
+                LoadLua($"{CheatDirectory}/alttpr.lua");
+            }
+            else if (filename.Contains("Super Mario Bros. 3 (USA) (Rev A)"))
+            {
+                LoadCheats($"{CheatDirectory}/smb3-rev1.cht");
+            }
+        }
     }
 
     public void LoadCheats(string filename)
@@ -490,7 +508,6 @@ public abstract class Gui
     {
         LuaApi?.Load(filename, Emulator.Console);
         Notifications.Init("Lua File Loaded Successfully");
-        //Opened = false;
     }
 
     public readonly string[] MainEntries = ["Games", "Cheats", "Cht", "Lua", "Options", "About"];
@@ -522,10 +539,5 @@ public abstract class Gui
     {
         public string Name { get; set; } = name;
         public bool Enabled { get; set; } = enabled;
-    }
-
-    public enum TabState
-    {
-        TabGames, TabCheats, TabLua, TabOptions, TabCheatsBrowser
     }
 }

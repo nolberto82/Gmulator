@@ -293,8 +293,8 @@ public sealed class Snes : Emulator, IConsole
     public override void Input()
     {
         if (!Raylib.IsWindowFocused()) return;
-        Joypad.Update(IsScreenWindow);
-        base.Input();
+        if (Raylib.IsGamepadAvailable(0))
+            Joypad.Update(IsScreenWindow);
     }
 
     public override void Close()

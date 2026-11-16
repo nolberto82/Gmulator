@@ -1,0 +1,74 @@
+[
+    {
+        "mapTilePointer": 99770,
+        "mapLocationPointer": 103476,
+        "mapLocationCount": 21,
+        "mapAirshipLayoutPointer": 103057,
+        "mapAirshipObjectPointer": 103073,
+        "hammerBroItemsPointer": 90512
+    },
+    {
+        "mapTilePointer": 99915,
+        "mapLocationPointer": 103606,
+        "mapLocationCount": 47,
+        "mapAirshipLayoutPointer": 103059,
+        "mapAirshipObjectPointer": 103075,
+        "hammerBroItemsPointer": 90521
+    },
+    {
+        "mapTilePointer": 100204,
+        "mapLocationPointer": 103892,
+        "mapLocationCount": 52,
+        "mapAirshipLayoutPointer": 103061,
+        "mapAirshipObjectPointer": 103077,
+        "hammerBroItemsPointer": 90530
+    },
+    {
+        "mapTilePointer": 100637,
+        "mapLocationPointer": 104208,
+        "mapLocationCount": 34,
+        "mapAirshipLayoutPointer": 103063,
+        "mapAirshipObjectPointer": 103079,
+        "hammerBroItemsPointer": 90539
+    },
+    {
+        "mapTilePointer": 100926,
+        "mapLocationPointer": 104416,
+        "mapLocationCount": 42,
+        "mapAirshipLayoutPointer": 103065,
+        "mapAirshipObjectPointer": 103081,
+        "hammerBroItemsPointer": 90548
+    },
+    {
+        "mapTilePointer": 101215,
+        "mapLocationPointer": 104672,
+        "mapLocationCount": 57,
+        "mapAirshipLayoutPointer": 103067,
+        "mapAirshipObjectPointer": 103083,
+        "hammerBroItemsPointer": 90557
+    },
+    {
+        "mapTilePointer": 101648,
+        "mapLocationPointer": 105018,
+        "mapLocationCount": 46,
+        "mapAirshipLayoutPointer": 103069,
+        "mapAirshipObjectPointer": 103085,
+        "hammerBroItemsPointer": 90566
+    },
+    {
+        "mapTilePointer": 101937,
+        "mapLocationPointer": 105298,
+        "mapLocationCount": 41,
+        "mapAirshipLayoutPointer": null,
+        "mapAirshipObjectPointer": null,
+        "hammerBroItemsPointer": 90575
+    },
+    {
+        "mapTilePointer": 102514,
+        "mapLocationPointer": 105544,
+        "mapLocationCount": 10,
+        "mapAirshipLayoutPointer": null,
+        "mapAirshipObjectPointer": null,
+        "hammerBroItemsPointer": null
+    }
+]

@@ -60,8 +60,12 @@ internal partial class GuiLua
         var w = Convert.ToInt32(args[2]);
         var h = Convert.ToInt32(args[3]);
         var bgcolor = args[4] == null ? 0xffffffff : Convert.ToUInt32(args[4]);
+        var fill = args[5] != null;
 
-        Raylib.DrawRectangle(x, y, w, h, GetColor(bgcolor));
+        if (fill)
+            Raylib.DrawRectangle(x, y, w, h, GetColor(bgcolor));
+        else
+            Raylib.DrawRectangleLines(x, y, w, h, GetColor(bgcolor));
     }
 
     public void DrawPixeledText(int x, int y, string text, uint color)
