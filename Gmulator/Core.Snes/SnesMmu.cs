@@ -4,7 +4,7 @@ namespace Gmulator.Core.Snes;
 
 public sealed class SnesMmu(Snes snes) : IMmu, ISaveState
 {
-    private byte[] _wram  = new byte[0x20000];
+    private byte[] _wram = new byte[0x20000];
     public int RamAddr { get; private set; }
     public RamType RamType { get; private set; }
     private MemoryMap CpuMap => Snes.CpuMap;
@@ -19,7 +19,7 @@ public sealed class SnesMmu(Snes snes) : IMmu, ISaveState
         return handler.Offset + (a & 0xfff);
     }
 
-    public int ReadWram(int addr) => _wram[CpuMap.Handlers[addr>>12].Offset + (addr & 0xfff) & 0x1ffff];
+    public int ReadWram(int addr) => _wram[CpuMap.Handlers[addr >> 12].Offset + (addr & 0xfff) & 0x1ffff];
 
     public void WriteWram(int addr, int value)
     {
@@ -56,7 +56,7 @@ public sealed class SnesMmu(Snes snes) : IMmu, ISaveState
         WriteWram(0x7e0000 | RamAddr, (byte)value);
         //RamType = CpuMap.Handlers[(0x7e0000 | RamAddr)>>12].Type;
 #if DEBUG || RELEASE
-        Snes.Debugger.Watchpoint(0x7e0000 | RamAddr, value,CpuType.Snes, true);
+        Snes.Debugger.Watchpoint(0x7e0000 | RamAddr, value, CpuType.Snes, true);
 #endif
         RamAddr = (RamAddr + 1) & 0xffffff;
     }
@@ -69,6 +69,8 @@ public sealed class SnesMmu(Snes snes) : IMmu, ISaveState
 
     public void UpdateWramAddress(int addr, int value)
     {
+        value &= 0xff;
+
         switch (addr)
         {
             case 0x2181:
@@ -78,9 +80,7 @@ public sealed class SnesMmu(Snes snes) : IMmu, ISaveState
                 RamAddr = (RamAddr & 0xff00ff) | (value << 8);
                 break;
             case 0x2183:
-                RamAddr = (RamAddr & 0x00ffff) | (value << 16);
-                break;
-            default:
+                RamAddr = (RamAddr & 0x00ffff) | ((value & 1) << 16);
                 break;
         }
     }

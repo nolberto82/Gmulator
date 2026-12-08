@@ -5,6 +5,7 @@ using Gmulator.Core.Snes.Sa1;
 using Gmulator.Interfaces;
 using ImGuiNET;
 using rlImGui_cs;
+using System.Numerics;
 using static Gmulator.Shared.MemoryEditor;
 
 namespace Gmulator.Ui
@@ -29,6 +30,7 @@ namespace Gmulator.Ui
         public int[] JumpAddr { get; set; }
         public int[] ScrollY { get; set; }
         public CpuType SelectedCpu { get; set; }
+        public CpuType CoCpu { get; set; }
         public List<Breakpoint> Breakpoints { get; set; }
         public MemoryEditor MemoryEditor { get; set; }
         public Disassemble[] Disassemble { get; set; }
@@ -37,31 +39,22 @@ namespace Gmulator.Ui
         public Action<string> SaveBreakpoints { get; set; }
         public Func<List<RegisterInfo>> GetCpuState { get; set; }
         public Func<List<RegisterInfo>> GetCpuFlags { get; set; }
-        public Func<List<RegisterInfo>> GetSa1State { get; set; }
-        public Func<List<RegisterInfo>> GetSa1Flags { get; set; }
-        public Func<List<RegisterInfo>> GetSa1IORegs { get; set; }
-        public Func<List<RegisterInfo>> GetGsuState { get; set; }
-        public Func<List<RegisterInfo>> GetGsuFlags { get; set; }
-        public Func<List<RegisterInfo>> GetGsuIORegs { get; set; }
-        public Func<List<RegisterInfo>> GetPpuState { get; set; }
-        public Func<List<RegisterInfo>> GetApuState { get; set; }
-        public Func<List<RegisterInfo>> GetSpcState { get; set; }
-        public Func<List<RegisterInfo>> GetSpcFlags { get; set; }
-        public Func<List<RegisterInfo>> GetPortState { get; set; }
-        public Func<int, List<RegisterInfo>> GetDmaState { get; set; }
+
         public Func<int> GetSpcPC { get; set; }
         public Func<int[]> GetPrg { get; set; }
         public Func<int[]> GetChr { get; set; }
-        public IConsole Console { get; set; }
-        public ICpu Cpu { get; set; }
-        public IPpu Ppu { get; set; }
+        public IConsole Console { get; }
+        public ICpu Cpu => Console.Cpu;
+        public IPpu Ppu => Console.Ppu;
+
+        private Breakpoint _editedBp;
 
         public int GetCpuIndex()
         {
-            int index= Math.Abs(Array.FindIndex(Disassemble, k => k.CpuType == SelectedCpu));
+            int index = Math.Abs(Array.FindIndex(Disassemble, k => k.CpuType == SelectedCpu));
             if (index == -1)
                 return 0;
-            else 
+            else
                 return index;
         }
 
@@ -69,8 +62,6 @@ namespace Gmulator.Ui
         {
             CpuStep = console.Cpu.Step;
             Console = console;
-            Cpu = console.Cpu;
-            Ppu = console.Ppu;
             ButtonNames =
             [
                 new("Run", Continue),
@@ -84,9 +75,9 @@ namespace Gmulator.Ui
             MemoryEditor = new();
         }
 
-        public virtual void Draw(Texture2D texture)
+        public virtual void Draw(Texture2D texture, float menuheight)
         {
-            ImGui.Begin("Screen");
+            ImGui.Begin("Screen", ImGuiWindowFlags.AlwaysAutoResize);
             {
                 if (ImGui.IsWindowFocused())
                     IsScreenWindow = true;
@@ -99,21 +90,25 @@ namespace Gmulator.Ui
 
         public virtual void DrawDebugger(int pc, bool logging, CpuType n)
         {
-            int index = Array.FindIndex(Disassemble, k => k.CpuType == SelectedCpu);
-            if (index == -1)
-                index = 0;
-
-            ImGui.Begin("Processors");
+            if (ImGui.Begin("Processors"))
             {
-                ImGui.Columns(2);
-                ImGui.SetColumnWidth(0, 210);
-                SelectedCpu = n;
                 DrawButtons(logging, n);
-                DrawDisassembly(pc, index);
-                ImGui.NextColumn();
-                DrawCpuInfo(Cpu);
-                DrawBreakpoints((int)n);
-                ImGui.Columns(1);
+                if (ImGui.BeginTable("##debugtable", 2, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg))
+                {
+                    ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 210);
+                    ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch);
+
+                    ImGui.TableNextColumn();
+
+                    SelectedCpu = n;
+
+                    DrawDisassembly(pc, (int)n);
+                    ImGui.TableNextColumn();
+                    DrawCpuInfo(Cpu);
+
+                    DrawBreakpoints((int)n);
+                    ImGui.EndTable();
+                }
             }
             ImGui.End();
         }
@@ -124,14 +119,10 @@ namespace Gmulator.Ui
             ImGui.BeginChild($"Disassembly{n}");
             {
                 var pc = Scroll(Pc, n);
-                //pc = pc & 0xfff000;
                 if (ImGui.BeginPopupContextWindow($"gotomenu{n}"))
                     JumpTo(n);
 
-                //if (ImGui.IsKeyPressed(ImGuiKey.F5))
-                //    SetState(DebugState.Running);
-
-                for (int i = 0; i < DisasmMaxLines - 1; i++)
+                for (int i = 0; i < 15; i++)
                 {
                     var (disasm, access, op, size) = Disassemble[n].OnDisassemble(pc, false);
 
@@ -176,7 +167,7 @@ namespace Gmulator.Ui
 
         public virtual void DrawButtons(bool logging, CpuType processor)
         {
-            ImGui.BeginChild($"##Buttons{processor}", new(0, 45));
+            ImGui.BeginChild($"##Buttons{processor}", new(0, 25));
             {
                 foreach (var v in ButtonNames.Select((e, i) => new { e, i }))
                 {
@@ -186,8 +177,8 @@ namespace Gmulator.Ui
                         SelectedCpu = processor;
                         v.e.Action();
                     }
-                    if (v.i != 2)
-                        ImGui.SameLine();
+                    //if (v.i != 2)
+                    ImGui.SameLine();
                     ImGui.PopStyleColor();
                 }
                 ImGui.EndChild();
@@ -197,7 +188,7 @@ namespace Gmulator.Ui
         public virtual void DrawCpuInfo(ICpu cpu)
         {
             if (cpu == null) return;
-            ImGui.BeginChild("Cpu Registers", new(0, cpu is not SnesGsu ? 110 : 90));
+            ImGui.BeginChild("Cpu Registers", new(0, cpu is not SnesGsu ? 60 : 90));
             {
                 var registers = cpu.GetRegisters();
                 for (int i = 0; i < registers.Count; i++)
@@ -213,18 +204,13 @@ namespace Gmulator.Ui
                         ImGui.SameLine();
                 }
                 ImGui.Separator();
-                if (cpu is SnesCpu)
-                {
-                    ImGui.Text($"H Clock: {Ppu.GetState()[0].Value}");
-                    ImGui.Text($"Scanline: {Ppu.GetState()[1].Value}");
-                }
 
                 ImGui.Text($"Cycles: {cpu.Cycles}");
                 ImGui.EndChild();
             }
 
             ImGui.SeparatorText("Flags");
-            ImGui.BeginChild("##cpuflags", new(0, cpu is not SnesGsu ? 80 : 50));
+            ImGui.BeginChild("##cpuflags", new(0, cpu is not SnesGsu ? 50 : 50));
             {
                 var flags = cpu.GetFlags();
                 for (int i = 0; i < flags.Count; i++)
@@ -236,9 +222,6 @@ namespace Gmulator.Ui
                 }
                 ImGui.EndChild();
             }
-
-            if (cpu is NesCpu)
-                DrawMapperBanks();
 
             if (cpu is SnesGsu)
             {
@@ -296,63 +279,10 @@ namespace Gmulator.Ui
             ImGui.End();
         }
 
-        public virtual void DrawMapperBanks()
-        {
-            if (GetPrg == null || GetChr == null) return;
-            ImGui.BeginChild("Banks", new(0, 130));
-            ImGui.SeparatorText("Prg");
-            var Prg = GetPrg();
-            for (int i = 0; i < Prg?.Length; i++)
-            {
-                ImGui.Text($"{i:X2}"); ImGui.SameLine();
-                ImGui.TextColored(GREEN, $"{Prg[i]:X2}");
-                if ((i + 1) % 4 != 0)
-                    ImGui.SameLine();
-            }
-
-            ImGui.SeparatorText("Chr");
-            var Chr = GetChr();
-            for (int i = 0; i < Chr?.Length; i++)
-            {
-                ImGui.Text($"{i:X2}"); ImGui.SameLine();
-                ImGui.TextColored(GREEN, $"{Chr[i]:X2}");
-                if ((i + 1) % 4 != 0)
-                    ImGui.SameLine();
-            }
-            ImGui.EndChild();
-        }
-
-        public virtual void DrawDmaInfo(Func<int, List<RegisterInfo>> regs)
-        {
-            ImGui.BeginChild("Dma");
-            for (int c = 0; c < 8; c++)
-            {
-                if (ImGui.BeginTabBar("##dmatab"))
-                {
-                    if (ImGui.BeginTabItem($"{c:X2}"))
-                    {
-                        if (ImGui.BeginTable("##dmainfo", 3, ImGuiTableFlags.RowBg))
-                        {
-                            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 60);
-                            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 140);
-                            var v = regs(c);
-                            for (int i = 0; i < v.Count; i++)
-                            {
-                                TableRowCol3(v[i].Address, v[i].Name, v[i].Value);
-                            }
-                            ImGui.EndTable();
-                        }
-                        ImGui.EndTabItem();
-                    }
-                    ImGui.EndTabBar();
-                }
-            }
-            ImGui.EndChild();
-        }
-
         public virtual void Continue()
         {
             FollowPc = true;
+            Console.DbgState = DebugState.Running;
             Cpu.Step();
         }
 
@@ -388,11 +318,11 @@ namespace Gmulator.Ui
 
         public virtual void SetJumpAddress(object addr, int i)
         {
-            if (i > JumpAddr.Length) return;
+            if (i >= JumpAddr.Length) return;
             if (addr.GetType() == typeof(string) && addr.ToString() == "") return;
             if (addr.GetType() == typeof(string))
             {
-                if (int.TryParse(addr.ToString(), System.Globalization.NumberStyles.HexNumber, null, out var res))
+                if (int.TryParse($"{addr}", System.Globalization.NumberStyles.HexNumber, null, out var res))
                     JumpAddr[i] = res;
             }
             else
@@ -405,21 +335,19 @@ namespace Gmulator.Ui
 
         public virtual void DrawMemory()
         {
-            //ImGui.SetNextWindowPos(new(5, 680));
-            //ImGui.SetNextWindowSize(new(550, 295));
             ImGui.Begin("Memory", NoScrollFlags);
 
-            for (int i = 0; i < MemRegions.Count; i++)
+            if (ImGui.BeginTabBar("memregions"))
             {
-                MemRegion n = MemRegions[i];
-                if (ImGui.BeginTabBar("memregions"))
+                for (int i = 0; i < MemRegions.Count; i++)
                 {
+                    MemRegion n = MemRegions[i];
+
                     if (ImGui.BeginTabItem(n.Name))
                     {
                         MemoryEditor.ReadFn = n.Read;
                         MemoryEditor.WriteFn = n.Write;
                         MemoryEditor.OptAddrDigitsCount = n.AddrLength;
-                        MemoryEditor.SelectedMemTab = i;
                         MemoryEditor.DrawContents(null, n.Size, n.StartAddr);
                         ImGui.EndTabItem();
 
@@ -439,8 +367,9 @@ namespace Gmulator.Ui
                             ImGui.EndPopup();
                         }
                     }
-                    ImGui.EndTabBar();
+
                 }
+                ImGui.EndTabBar();
             }
             ImGui.End();
         }
@@ -451,7 +380,8 @@ namespace Gmulator.Ui
             if (ImGui.BeginChild("Breakpoints"))
             {
                 const int columns = 4;
-                Breakpoint cbp = null;
+                bool openEdit = false;
+
                 if (ImGui.BeginTable("##bptable", columns, ImGuiTableFlags.RowBg))
                 {
                     for (int i = 0; i < columns; i++)
@@ -459,7 +389,7 @@ namespace Gmulator.Ui
                         if (i < 2)
                             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed);
                         else
-                            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 90);
+                            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 50);
                     }
 
                     ImGui.TableNextColumn();
@@ -468,10 +398,11 @@ namespace Gmulator.Ui
                         Breakpoint bp = Breakpoints[i];
                         if (bp.CpuType != (CpuType)index)
                             continue;
-                        cbp = bp;
+
+                        ImGui.TableNextRow();
+
                         ImGui.PushID(i);
-                        if (ImGui.Button($"{bp.Addr:X6}"))
-                            SetJumpAddress(bp.Addr, index);
+
                         ImGui.TableNextColumn();
 
                         bool enabled = bp.Enabled;
@@ -480,6 +411,12 @@ namespace Gmulator.Ui
                             bp.Enabled = enabled;
                             SaveBreakpoints(GameName);
                         }
+                        
+                        ImGui.TableNextColumn();
+
+                        if (ImGui.Selectable($"{bp.Addr:X6}"))
+                            SetJumpAddress(bp.Addr, index);
+
 
                         var condition = bp.Condition > -1 ? $"{bp.Condition:X4}" : "    ";
                         string name = "";
@@ -497,14 +434,11 @@ namespace Gmulator.Ui
                                 BreakTypes[0] = (bp.Type & Access.Exec) > 0;
                                 BreakTypes[1] = (bp.Type & Access.Write) > 0;
                                 BreakTypes[2] = (bp.Type & Access.Read) > 0;
+                                _editedBp = bp;
                                 itemindex = bp.Index;
-                                ImGui.OpenPopup("Edit Breakpoint");
+                                openEdit = true;
                             }
                         }
-
-                        ImGui.SetNextWindowSize(new(0, 0));
-                        if (ImGui.BeginPopupModal("Edit Breakpoint"))
-                            DrawBpMenu(bp, true);
                         ImGui.TableNextColumn();
 
                         if (ImGui.Button("x"))
@@ -520,12 +454,19 @@ namespace Gmulator.Ui
                     ImGui.EndTable();
                 }
 
+                if (openEdit)
+                    ImGui.OpenPopup("Edit Breakpoint");
+
+                ImGui.SetNextWindowSize(new(0, 0));
+                if (ImGui.BeginPopupModal("Edit Breakpoint"))
+                    DrawBpMenu(_editedBp, true);
+
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Right) && ImGui.IsWindowHovered())
                     ImGui.OpenPopup("Add Breakpoint");
 
                 ImGui.SetNextWindowSize(new(0, 0));
                 if (ImGui.BeginPopupModal("Add Breakpoint"))
-                    DrawBpMenu(cbp);
+                    DrawBpMenu(null);
             }
             ImGui.EndChild();
         }
@@ -542,7 +483,8 @@ namespace Gmulator.Ui
             OpenCopyContext("Condition", ref BPCondition);
             ImGui.PopItemWidth();
 
-            var condition = BPCondition != "" && BPCondition != "-1" ? Convert.ToInt32(BPCondition, 16) : -1;
+            int.TryParse(BPCondition, System.Globalization.NumberStyles.HexNumber, null, out var condition);
+            //var condition = BPCondition != "" && BPCondition != "-1" ? Convert.ToInt32(BPCondition, 16) : -1;
 
             ImGui.Checkbox("Exec", ref BreakTypes[0]); ImGui.SameLine();
             ImGui.Checkbox("Write", ref BreakTypes[1]); ImGui.SameLine();
@@ -572,57 +514,15 @@ namespace Gmulator.Ui
 
         public virtual void DrawRegisters()
         {
-            ImGui.Begin("IO Registers", NoScrollFlags);
-            {
-                ImGui.BeginTabBar("##ioregtab");
-                List<RegisterInfo> ioregisters = [];
-                if (ImGui.BeginTabItem("Ppu"))
-                {
-                    DrawIORegisters(GetPpuState());
-                    ImGui.EndTabItem();
-                }
 
-                if (ImGui.BeginTabItem("Apu"))
-                {
-                    DrawIORegisters(GetApuState());
-                    ImGui.EndTabItem();
-                }
-
-                if (GetPortState != null && ImGui.BeginTabItem("Ports"))
-                {
-                    DrawIORegisters(GetPortState());
-                    ImGui.EndTabItem();
-                }
-
-                if (GetDmaState != null && ImGui.BeginTabItem("Dma"))
-                {
-                    DrawDmaInfo(GetDmaState);
-                    ImGui.EndTabItem();
-                }
-
-                if (GetSa1IORegs != null && ImGui.BeginTabItem("Sa1"))
-                {
-                    DrawIORegisters(GetSa1IORegs());
-                    ImGui.EndTabItem();
-                }
-
-                if (GetGsuIORegs != null && ImGui.BeginTabItem("Gsu"))
-                {
-                    DrawIORegisters(GetGsuIORegs());
-                    ImGui.EndTabItem();
-                }
-
-                ImGui.EndTabBar();
-                ImGui.End();
-            }
         }
 
-        private static void DrawIORegisters(List<RegisterInfo> ioregisters)
+        public void DrawIORegisters(List<RegisterInfo> ioregisters)
         {
             ImGui.BeginChild("##regswindow");
             ImGui.BeginTable("##ioregs", 3, ImGuiTableFlags.RowBg);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 60);
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 170);
+            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 130);
             ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 60);
             foreach (var v in ioregisters)
             {
@@ -634,9 +534,8 @@ namespace Gmulator.Ui
 
         public virtual void DrawTestAddr(int[] a, string[] testcpu)
         {
-            ImGui.SetNextWindowPos(new(680, 30));
-            ImGui.SetNextWindowSize(new(0, 240));
-            ImGui.Begin("Test Error");
+            //ImGui.SetNextWindowPos(new(275, 120));
+            ImGui.Begin("Test Error", ImGuiWindowFlags.AlwaysAutoResize);
             {
                 for (int i = 0; i < a.Length; i++)
                     ImGui.Text($"{testcpu[i]} Test Address: {a[i]:X6}");
@@ -759,5 +658,10 @@ namespace Gmulator.Ui
     {
         public string Name { get; set; } = name;
         public Action Action { get; set; } = action;
+    }
+
+    public abstract class DebugWindow<TConsole>(TConsole console) : DebugWindow(console) where TConsole : IConsole
+    {
+        protected new TConsole Console => console;
     }
 }

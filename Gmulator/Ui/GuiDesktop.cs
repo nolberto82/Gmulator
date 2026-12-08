@@ -21,8 +21,8 @@ public class GuiDesktop : Gui
 
             rlImGui.Begin();
 
-            Emulator?.RunFrame(Opened);
-            Emulator?.Update();
+            RunFrame();
+
             Emulator?.Render(MenuHeight);
             Emulator?.Input();
 
@@ -344,6 +344,9 @@ public class GuiDesktop : Gui
         _cheatName = string.Empty;
         Open(Emulator.Config);
         TabIndex = Tab.Games;
+
+        if (!File.Exists($"{Environment.CurrentDirectory}/imgui.ini"))
+            ImGui.LoadIniSettingsFromMemory(UiLayout.UiString);
     }
 
     private void SetActive(int t, int i)

@@ -21,7 +21,7 @@ public class Cheat
     public Cheat(string description, int address, byte value, byte compare, int type, bool enabled, string codes)
     {
         Description = description == "" ? "Cheat" : description;
-        Address = address;
+        Address = address & 0x7fffff;
         Address80 = address | 0x800000;
         Value = value;
         Compare = compare;
@@ -105,7 +105,7 @@ public class Cheat
             }
             case SnesConsole:
             {
-                if (c.Length == 9 && c.ToLowerInvariant().StartsWith("7e") || c.ToLowerInvariant().StartsWith("7f"))
+                if (c.Length == 9 && c.StartsWith("7e", StringComparison.InvariantCultureIgnoreCase) || c.StartsWith("7f", StringComparison.InvariantCultureIgnoreCase))
                 {
                     var addr = Convert.ToInt32(c[..6], 16);
                     var val = Convert.ToByte(c.Substring(7, 2), 16);

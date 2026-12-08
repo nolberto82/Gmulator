@@ -36,6 +36,7 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
         {
             CpuMap.LoRom(0x00, 0x7d, 0x8000, 0xffff, Read, Write);
             CpuMap.LoRom(0x80, 0xff, 0x8000, 0xffff, Read, Write);
+
             if (Coprocessor != Gsu)
             {
                 CpuMap.Sram(0x70, 0x7d, 0x0000, 0x7fff, ReadSram, WriteSram);
@@ -67,11 +68,21 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
         if (Coprocessor == Sa1)
         {
             var Sa1Map = snes.Sa1.Sa1Map;
+            var Cpu = snes.Cpu;
+            var Sa1 = snes.Sa1;
             Sa1Map.LoRom(0x00, 0x7d, 0x8000, 0xffff, Read, Write);
             Sa1Map.LoRom(0x80, 0xff, 0x8000, 0xffff, Read, Write);
 
             CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
             CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
+
+            Sa1Map.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
+            CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
+
+            CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, Sa1.ReadCpuBwRam, Sa1.WriteCpuBwRam);
+            CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, Sa1.ReadCpuBwRam, Sa1.WriteCpuBwRam);
+            Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, Sa1.ReadSa1BwRam, Sa1.WriteSa1BwRam);
+            Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, Sa1.ReadSa1BwRam, Sa1.WriteSa1BwRam);
         }
         else if (Coprocessor == Gsu)
         {
@@ -82,11 +93,11 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
             CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
             CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
 
-            //GsuMap.Sram(0x70, 0x71, 0x0000, RamSize - 1, ReadSram, WriteSram);
-            //GsuMap.Sram(0x7c, 0x7d, 0x0000, RamSize - 1, ReadSram, WriteSram);
             CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadSram, WriteSram);
             CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadSram, WriteSram);
         }
+
+
     }
 
     public int Read(int addr)
@@ -119,6 +130,10 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
     public int ReadBwRam(int addr) => Sram[addr & Sram.Length - 1];
 
     public void WriteBwRam(int addr, int value) => Sram[addr & Sram.Length - 1] = (byte)value;
+
+    public int ReadBwRamMirror(int addr) => Sram[addr & (Sram.Length - 1)];
+
+    public void WriteBwRamMirror(int addr, int value) => Sram[addr & (Sram.Length - 1)] = (byte)value;
 
     public void LoadSram()
     {

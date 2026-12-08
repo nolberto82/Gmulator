@@ -4,7 +4,7 @@ using Wave = Gmulator.Core.Gbc.Sound.Wave;
 
 namespace Gmulator.Core.Gbc;
 
-public class GbcApu : ISaveState
+public class GbcApu : IApu, ISaveState
 {
     private int _nr50;
     private int _nr51;

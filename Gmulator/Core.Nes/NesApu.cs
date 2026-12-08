@@ -3,7 +3,7 @@ using Gmulator.Interfaces;
 
 namespace Gmulator.Core.Nes;
 
-public class NesApu : ISaveState
+public class NesApu : IApu, ISaveState
 {
     public int Status { get; private set; }
     public int FrameCounter { get; private set; }

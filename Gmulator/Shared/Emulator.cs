@@ -32,7 +32,7 @@ public class Emulator
     public bool IsScreenWindow { get; set; }
     public bool IsDeck { get; set; }
     public bool[] Buttons { get; set; }
-    public Vector2 Dimensions { get; set; } = new(GbWidth, GbHeight);
+    public Vector2 Dimensions { get; set; }
     public object StateLock { get; set; } = new object();
     public List<Breakpoint> Breakpoints { get; set; } = [];
     public int SystemType { get; set; }
@@ -72,7 +72,7 @@ public class Emulator
 
     public virtual void RotateAB(int rotate) { }
 
-    public virtual void RunFrame(bool opened) { }
+    public virtual void RunFrame(bool opened, bool render) { }
 
     public virtual void Render(float MenuHeight)
     {
@@ -96,7 +96,7 @@ public class Emulator
             uint dockId = ImGui.GetID("GDockSpace");
             ImGui.DockSpace(dockId, new(0, 0), ImGuiDockNodeFlags.AutoHideTabBar);
 
-            DebugWindow?.Draw(Screen.Texture);
+            DebugWindow?.Draw(Screen.Texture, MenuHeight);
             IsScreenWindow = true;
 
             ImGui.End();
@@ -154,10 +154,8 @@ public class Emulator
 
     public void UpdateScreen(uint[] buffer) => UpdateTexture(Screen.Texture, buffer);
 
-    public virtual void Update() { }
-
-    public virtual void Input() 
-    { 
+    public virtual void Input()
+    {
 
     }
 
@@ -300,7 +298,7 @@ public class Emulator
 
     public virtual void SaveCheats(string filename)
     {
-        if (Cheats == null || Cheats.Count == 0 || filename == string.Empty) return;
+        if (Cheats == null || filename == string.Empty) return;
         var cheats = Cheats.Values.DistinctBy(c => c.Description).ToList();
         var chtfile = Path.GetFullPath(@$"{CheatDirectory}/{Path.GetFileNameWithoutExtension(filename)}.cht");
         using var sw = new StreamWriter(new FileStream(chtfile, FileMode.Create, FileAccess.Write, FileShare.Write));

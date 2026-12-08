@@ -3,7 +3,7 @@ using Gmulator.Interfaces;
 
 namespace Gmulator.Core.Snes;
 
-public sealed class SnesApu : ISaveState
+public sealed class SnesApu : ISaveState, IApu
 {
     public Timer[] Timers = new Timer[3];
     public ulong Cycles { get; private set; }

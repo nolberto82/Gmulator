@@ -33,6 +33,8 @@ public abstract class Gui
     public RenderTexture2D Screen { get; private set; }
     public ImFontPtr[] DebugFont { get; private set; }
     public Font GuiFont { get; private set; }
+    public Stopwatch Stopwatch { get; private set; }
+    public bool IsUnthrottled { get; set; }
 
     public const int MenuFontSize = 28;
 
@@ -64,6 +66,30 @@ public abstract class Gui
 
     public virtual void Run()
     { }
+
+    public virtual void RunFrame()
+    {
+
+        if (Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2))
+        {
+            int framecount = 0;
+            long max = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.012);
+            int frames = (int)(Emulator?.Config.FrameSkip - 1);
+
+            while (framecount < frames && Stopwatch.GetTimestamp() < max)
+            {
+                Emulator?.RunFrame(Opened, false);
+                framecount++;
+            }
+
+            Emulator?.RunFrame(Opened, true);
+            framecount++;
+        }
+        else
+        {
+            Emulator?.RunFrame(Opened, true);
+        }
+    }
 
     public virtual void Draw()
     {
@@ -206,12 +232,14 @@ public abstract class Gui
 
         Cheat = new();
 
-        Options = new()
-        {
+        Options =
+        [
             new("Frameskip", [Emulator.Config.FrameSkip, 1, 1, 99], null, false, ChangeOption, null),
             new("Volume", [Emulator.Config.Volume, 1, 0, 100], null, false, ChangeOption, null),
             new("Rotate AB Buttons", [Emulator.Config.RotateAB, 1, 0, 1], ["OFF", "ON"], true, ChangeOption, null),
-        };
+        ];
+
+        Stopwatch = Stopwatch.StartNew();
     }
 
     public void Open(Config config)
@@ -229,12 +257,12 @@ public abstract class Gui
         Opened = true;
         OpenDialog = true;
 
-        Options = new()
-        {
+        Options =
+        [
             new("Frameskip", [Emulator.Config.FrameSkip, 1, 1, 99], null, false, ChangeOption, null),
             new("Volume", [Emulator.Config.Volume, 1, 0, 100], null, false, ChangeOption, null),
             new("Rotate AB Buttons", [Emulator.Config.RotateAB, 1, 0, 1], ["OFF", "ON"], true, ChangeOption, null),
-        };
+        ];
     }
 
     private int ChangeOption(Option o)

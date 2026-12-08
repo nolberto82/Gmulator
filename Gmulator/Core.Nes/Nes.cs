@@ -18,11 +18,10 @@ public class Nes : Emulator, IConsole
     ICpu IConsole.Cpu { get => Cpu; }
     IPpu IConsole.Ppu { get => Ppu; }
     IMmu IConsole.Mmu => Mmu;
+    IApu IConsole.Apu => Apu;
 
     public Debugger Debugger { get; set; }
     public DebugState DbgState { get; set; }
-
-    public IGsu Gsu => null;
 
     public Nes()
     {
@@ -53,7 +52,7 @@ public class Nes : Emulator, IConsole
         CpuMap.Set(0x00, 0x00, 0x4017, 0x4017, Joypad2.Read, Apu.Write, RamType.Register, 1);
     }
 
-    public override void RunFrame(bool opened)
+    public override void RunFrame(bool opened, bool render)
     {
         if (Mapper != null && (DbgState == DebugState.Running || DbgState == DebugState.StepMain) && !opened)
         {
@@ -97,7 +96,7 @@ public class Nes : Emulator, IConsole
             }
             Ppu.Cycles -= cyclesframe;
 
-            if (Cheats.Count > 0)
+            if (Cheats.Count != 0)
                 Mmu.ApplyParCheats();
         }
     }

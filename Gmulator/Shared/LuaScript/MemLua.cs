@@ -23,15 +23,15 @@ public partial class MemLua
         GetRegister = console.Cpu.GetReg;
         SetRegister = console.Cpu.SetReg;
 
-        if (console.Gsu != null)
-        {
-            ReadGsu = console.Gsu.ReadGsu;
-            WriteGsu = console.Gsu.WriteGsu;
-        }
+        //if (gsu != null)
+        //{
+        //    ReadGsu = gsu.ReadGsu;
+        //    WriteGsu = gsu.WriteGsu;
+        //}
 
         _state.NewTable("mem");
-        _state.RegisterFunction("mem.readbyte", this, typeof(MemLua).GetMethod("ReadByte"));
-        _state.RegisterFunction("mem.readbytegsu", this, typeof(MemLua).GetMethod("ReadByteGsu"));
+        //_state.RegisterFunction("mem.readbyte", this, typeof(MemLua).GetMethod("ReadByte"));
+        //_state.RegisterFunction("mem.readbytegsu", this, typeof(MemLua).GetMethod("ReadByteGsu"));
         _state.RegisterFunction("mem.readword", this, typeof(MemLua).GetMethod("ReadWord"));
         _state.RegisterFunction("mem.writebyte", this, typeof(MemLua).GetMethod("WriteByte"));
         _state.RegisterFunction("mem.writebytegsu", this, typeof(MemLua).GetMethod("WriteByteGsu"));

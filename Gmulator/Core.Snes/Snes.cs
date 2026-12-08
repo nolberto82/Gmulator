@@ -27,14 +27,17 @@ public sealed class Snes : Emulator, IConsole
     private readonly List<float> AudioSamples = [];
 
     public bool IsSpc => field;
-    ICpu IConsole.Cpu => Cpu;
-    IPpu IConsole.Ppu => Ppu;
-    IMmu IConsole.Mmu => Mmu;
 
     public Debugger Debugger { get; set; }
     public DebugState DbgState { get; set; }
 
-    IGsu IConsole.Gsu => ((IConsole)Gsu)?.Gsu;
+    IApu IConsole.Apu => Apu;
+
+    ICpu IConsole.Cpu => Cpu;
+
+    IPpu IConsole.Ppu => Ppu;
+
+    IMmu IConsole.Mmu => Mmu;
 
     public Snes() : base()
     {
@@ -61,7 +64,7 @@ public sealed class Snes : Emulator, IConsole
 #endif
     }
 
-    public override void RunFrame(bool opened)
+    public override void RunFrame(bool opened, bool render)
     {
         if (!opened && (DbgState == DebugState.Running ||
             DbgState == DebugState.StepMain || DbgState == DebugState.StepSa1 ||
@@ -92,7 +95,8 @@ public sealed class Snes : Emulator, IConsole
                             DbgState = DebugState.Break;
                     }
 
-                    RunLua();
+                    if (!Run && Sa1?.DbgState == DebugState.Break)
+                        DbgState = DebugState.Break;
 
                     if (DbgState == DebugState.Break)
                         break;
@@ -108,20 +112,25 @@ public sealed class Snes : Emulator, IConsole
             if (Cheats.Count != 0)
                 ApplyRawCheats();
 
-            UpdateTexture(Screen.Texture, Ppu.ScreenBuffer);
-
-            float[] dspSamples = Dsp.GetSamples();
-            int totalSamples = AudioSamples.Count + dspSamples.Length;
-            if (totalSamples >= SnesMaxSamples)
+            if (render)
             {
-                float[] outputSamples = new float[totalSamples];
-                AudioSamples.CopyTo(outputSamples, 0);
-                Array.Copy(dspSamples, 0, outputSamples, AudioSamples.Count, dspSamples.Length);
-                Audio.Update(outputSamples);
-                AudioSamples.Clear();
+                UpdateTexture(Screen.Texture, Ppu.ScreenBuffer);
+
+                float[] dspSamples = Dsp.GetSamples();
+                int totalSamples = AudioSamples.Count + dspSamples.Length;
+                if (totalSamples >= SnesMaxSamples)
+                {
+                    float[] outputSamples = new float[totalSamples];
+                    AudioSamples.CopyTo(outputSamples, 0);
+                    Array.Copy(dspSamples, 0, outputSamples, AudioSamples.Count, dspSamples.Length);
+                    Audio.Update(outputSamples);
+                    AudioSamples.Clear();
+                }
+                else
+                    AudioSamples.AddRange(dspSamples);
             }
             else
-                AudioSamples.AddRange(dspSamples);
+                AudioSamples.Clear();
         }
     }
 
@@ -141,9 +150,10 @@ public sealed class Snes : Emulator, IConsole
     {
         addr &= 0xffffff;
         int value = Mmu.ReadByte(addr);
+        value = ApplyGameGenieCheats(addr, value);
         if (Debug)
             Debugger.Watchpoint(addr, value, CpuType.Snes, false);
-        return ApplyGameGenieCheats(addr, value);
+        return value;
     }
 
     internal void WriteMemory(int addr, int value)
@@ -323,12 +333,10 @@ public sealed class Snes : Emulator, IConsole
     public byte ApplyGameGenieCheats(int addr, int value)
     {
         if (Cheats.Count == 0 && Mmu.RamType != RamType.Rom) return (byte)value;
-        var addr00 = addr & 0xfffff;
+        var addr00 = addr & 0x7fffff;
         var addr80 = addr | 0x800000;
-        var cht = Cheats.ContainsKey((addr00, addr80)) &&
-            Cheats[(addr00, addr80)].Enabled && Cheats[(addr00, addr80)].Type == GameGenie;
-        if (cht)
-            return Cheats[(addr00, addr80)].Value;
+        if (Cheats.TryGetValue((addr00, addr80), out var res) && res.Enabled && res.Type == GameGenie)
+            return res.Value;
         return (byte)value;
     }
 

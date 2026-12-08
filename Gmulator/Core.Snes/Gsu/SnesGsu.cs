@@ -123,11 +123,11 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
 
     public int GetCurrentOpcode => _opcode;
 
-    public ICpu Cpu => this as ICpu;
+    public ICpu Cpu => this;
 
     public IPpu Ppu => Snes.Ppu;
 
-    IMmu IConsole.Mmu => (IMmu)Mmu;
+    IMmu IConsole.Mmu => Mmu;
 
     public DebugState DbgState { get; set; }
     List<Breakpoint> IConsole.Breakpoints { get; set; }
@@ -141,6 +141,8 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
     public int StepOverAddr { get; set; }
 
     public IGsu Gsu => this;
+
+    public IApu Apu => throw new NotImplementedException();
 
     private void SetMemoryMap(int ramsize)
     {
@@ -607,7 +609,7 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         ["I"] = (_statusFlag & FI) != 0,
     };
 
-    public List<RegisterInfo> GetRegisterInfo() =>
+    public List<RegisterInfo> GetIORegisters() =>
     [
         new("3037|5","Speed Mode",""),
         new("3037|7","Irq Disabled",""),
@@ -768,5 +770,10 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
     public void WriteGsu(int addr, int value)
     {
         Mmu.WriteByte(addr, value);
+    }
+
+    public List<RegisterInfo> GetState()
+    {
+        throw new NotImplementedException();
     }
 }

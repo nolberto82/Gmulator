@@ -19,7 +19,7 @@ namespace Gmulator.Core.Gbc
         ICpu IConsole.Cpu => Cpu;
         IPpu IConsole.Ppu => Ppu;
         IMmu IConsole.Mmu => Mmu;
-        public IGsu Gsu => null;
+        IApu IConsole.Apu => Apu;
 
         public Debugger Debugger { get; set; }
         public DebugState DbgState { get; set; }
@@ -43,7 +43,7 @@ namespace Gmulator.Core.Gbc
             Logger.ReadByte += Mmu.ReadByte;
         }
 
-        public override void RunFrame(bool opened)
+        public override void RunFrame(bool opened, bool render)
         {
             if (Mapper != null && (DbgState == DebugState.Running || DbgState == DebugState.StepMain) && !opened)
             {
@@ -85,13 +85,10 @@ namespace Gmulator.Core.Gbc
                     Run = false;
                 }
                 Cpu?.Cycles -= cyclesframe;
-                Mmu.ApplyParCheats();
-            }
-        }
 
-        public override void Update()
-        {
-            //Input.Update(this, GbcConsole, Ppu.FrameCounter);
+                if (Cheats.Count != 0)
+                    Mmu.ApplyParCheats();
+            }
         }
 
         public override void RotateAB(int rotate)

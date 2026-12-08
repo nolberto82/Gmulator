@@ -176,7 +176,6 @@ public sealed class SnesDma(Snes snes) : ISaveState
         {
             if (HdmaEnabled[i])
             {
-
                 HAddress[i] = AAddress[i];
                 int v = ReadCpu(ABank[i] << 16 | HAddress[i]);
                 HAddress[i]++;

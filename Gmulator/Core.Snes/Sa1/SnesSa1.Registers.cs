@@ -127,7 +127,7 @@
                     UpdateRamBanks();
                     break;
                 case 0x2226: Snes.Mapper.SramEnabled = (v & 0x80) != 0; break;
-                case 0x2228: _bwRamRegionProtect = v & 0xf; break;
+                case 0x2228: _bwRamRegionProtect = v & 0x0f; break;
                 case 0x2229: _cpuIramProtect = v; break;
                 default:
                     WriteRegister(a, v);
@@ -189,19 +189,17 @@
                     else
                         _multiplicand = (_multiplicand & 0xff) | value << 8;
                     break;
-                case 0x2253 or 0x2254:
-                    if (addr % 2 == 1)
-                        _multiplier = (_multiplier & 0xff00) | value;
+                case 0x2253:
+                    _multiplier = (_multiplier & 0xff00) | value;
+                    break;
+                case 0x2254:
+                    _multiplier = (_multiplier & 0xff) | value << 8;
+                    if (_mathControl == 0)
+                        _mathResult = (short)_multiplicand * (short)_multiplier;
+                    else if (_mathControl == 1)
+                        _mathResult = _multiplier != 0 ? (short)(_multiplicand / _multiplier) & 0xffff : 0;
                     else
-                    {
-                        _multiplier = (_multiplier & 0xff) | value << 8;
-                        if (_mathControl == 0)
-                            _mathResult = (short)_multiplicand * (short)_multiplier;
-                        else if (_mathControl == 1)
-                            _mathResult = _multiplier != 0 ? (_multiplicand / _multiplier) & 0xffff : 0;
-                        else
-                            _mathResult = (_multiplicand + _multiplier) & 0xffff;
-                    }
+                        _mathResult = (_multiplicand + _multiplier) & 0xffff;
                     break;
                 case 0x2258:
                     break;

@@ -1,6 +1,6 @@
 ﻿namespace Gmulator.Core.Snes;
 
-public partial class SnesCpu
+public unsafe partial class SnesCpu
 {
     private static ushort SetValue(ushort register, int value, bool memoryMode)
     {

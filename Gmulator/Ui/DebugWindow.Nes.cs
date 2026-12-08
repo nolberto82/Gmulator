@@ -1,6 +1,7 @@
 ﻿using Gmulator.Core.Nes;
 using Gmulator.Core.Snes;
 using Gmulator.Interfaces;
+using ImGuiNET;
 
 namespace Gmulator.Ui
 {
@@ -34,7 +35,8 @@ namespace Gmulator.Ui
 
             Disassemble =
             [
-                new(Logger.Disassemble,CpuType.Nes)
+                new(Logger.Disassemble,CpuType.Nes),
+                new(Logger.Disassemble,CpuType.Nes),
             ];
 
             ScrollY = new int[Disassemble.Length];
@@ -42,19 +44,18 @@ namespace Gmulator.Ui
 
             GetCpuState = Cpu.GetRegisters;
             GetCpuFlags = Cpu.GetFlags;
-            GetPpuState = Ppu.GetState;
-            GetApuState = Nes.Apu.GetState;
             GetPrg = () => Nes.Mapper.Prg;
             GetChr = () => Nes.Mapper.Chr;
         }
 
-        public override void Draw(Texture2D texture)
+        public override void Draw(Texture2D texture, float menuheight)
         {
-            base.Draw(texture);
+            base.Draw(texture, menuheight);
             base.DrawDebugger(Nes.Cpu.PC, Logger.Logging, CpuType.Nes);
             DrawCartInfo(Nes.Mapper.GetInfo());
             base.DrawRegisters();
             DrawMemory();
+            DrawMapperBanks();
         }
 
         public override void DrawBreakpoints(int index) => base.DrawBreakpoints(index);
@@ -66,7 +67,7 @@ namespace Gmulator.Ui
 
         public override void DrawMemory() => base.DrawMemory();
 
-        public override void AddBreakpoint(int addr, BpType type,RamType ramType, CpuType cpuType, int index, string access, int condition, bool write) => 
+        public override void AddBreakpoint(int addr, BpType type, RamType ramType, CpuType cpuType, int index, string access, int condition, bool write) =>
             base.AddBreakpoint(addr, type, ramType, cpuType, index, access, condition, write);
 
         public override void Reset() => base.Reset();
@@ -98,5 +99,31 @@ namespace Gmulator.Ui
         public override void ToggleTrace() => Nes.Logger.Toggle();
 
         public override void JumpTo(int i) => base.JumpTo(i);
+
+        private void DrawMapperBanks()
+        {
+            if (GetPrg == null || GetChr == null) return;
+            ImGui.Begin("Banks");
+            ImGui.SeparatorText("Prg");
+            var Prg = GetPrg();
+            for (int i = 0; i < Prg?.Length; i++)
+            {
+                ImGui.Text($"{i:X2}"); ImGui.SameLine();
+                ImGui.TextColored(GREEN, $"{Prg[i]:X2}");
+                if ((i + 1) % 2 != 0)
+                    ImGui.SameLine();
+            }
+
+            ImGui.SeparatorText("Chr");
+            var Chr = GetChr();
+            for (int i = 0; i < Chr?.Length; i++)
+            {
+                ImGui.Text($"{i:X2}"); ImGui.SameLine();
+                ImGui.TextColored(GREEN, $"{Chr[i]:X2}");
+                if ((i + 1) % 2 != 0)
+                    ImGui.SameLine();
+            }
+            ImGui.End();
+        }
     }
 }

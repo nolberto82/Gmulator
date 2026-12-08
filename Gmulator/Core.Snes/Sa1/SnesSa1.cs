@@ -5,7 +5,7 @@ using static Gmulator.Core.Snes.SnesCpu;
 
 namespace Gmulator.Core.Snes.Sa1;
 
-public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
+public unsafe partial class SnesSa1(Snes snes) : SnesCpu, IConsole
 {
     public Snes Snes { get; } = snes;
     public SnesSa1Mmu Mmu = new();
@@ -61,19 +61,20 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     public int GetSa1NmiVector() => _nmiVector;
 
     ICpu IConsole.Cpu => this;
-
     public IPpu Ppu => Snes.Ppu;
-
     IMmu IConsole.Mmu => null;
-    public IGsu Gsu => null;
     public DebugState DbgState { get; set; }
     public bool Run { get; set; }
     public Debugger Debugger { get; set; }
 
-    public int BwSa1Bank { get => _bwSa1Bank; }
+    public int BwCpuBank => _bwCpuBank;
+    public int BwSa1Bank => _bwSa1Bank;
+
     public MemoryMap Sa1Map = new(0x1000);
     public List<Breakpoint> Breakpoints { get; set; }
     public string GameName => Snes.GameName;
+
+    public IApu Apu => throw new NotImplementedException();
 
     private void SetMemoryMap()
     {
@@ -97,16 +98,13 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         CpuMap.Register(0x80, 0xbf, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
         CpuMap.Register(0x00, 0x3f, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
 
-        Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadBwRam, WriteBwRam);
-        Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadBwRam, WriteBwRam);
-
         UpdateMmcBanks();
         UpdateRamBanks();
     }
 
     public void Step(ulong cycles)
     {
-        ulong syncto = cycles / 4;
+        ulong syncto = cycles / 2;
         while (Cycles < syncto)
         {
             if (_sa1Wait || _sa1Reset)
@@ -115,9 +113,12 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
             {
                 if (Snes.Debug && Snes.Breakpoints.Count > 0)
                 {
-                    Snes.Debugger.Execute(PBPC, CpuType.Sa1);
-                    if (DbgState == DebugState.Break)
+                    if (Run && Snes.Debugger.Execute(PBPC, CpuType.Sa1))
+                    {
+                        DbgState = DebugState.Break;
+                        Run = false;
                         return;
+                    }
 
                     Snes.Logger.LogSaOne(Snes.Ppu.HPos);
                 }
@@ -206,22 +207,31 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     public int ReadWordDebug(int a) => (ushort)(ReadByteDebug(a) | ReadByteDebug(a + 1) << 8);
     public int ReadLongDebug(int a) => ReadByteDebug(a) | ReadByteDebug(a + 1) << 8 | ReadByteDebug(a + 2) << 16;
 
-
-    public int ReadBwRam(int addr)
+    public int ReadCpuBwRam(int addr)
     {
-        Cycles++;
-        int a = GetBwAddr(addr);
+        int a = (BwCpuBank * 0x2000) | (addr & 0x1fff);
         return Snes.Mapper.ReadBwRam(a);
     }
 
-    public void WriteBwRam(int addr, int value)
+    public void WriteCpuBwRam(int addr, int value)
     {
-        Cycles++;
-        int a = GetBwAddr(addr);
+        int a = (BwCpuBank * 0x2000) | (addr & 0x1fff);
         Snes.Mapper.WriteBwRam(a, value);
     }
 
-    private int GetBwAddr(int a) => (BwSa1Bank * 0x2000) | (a & 0x1fff);
+    public int ReadSa1BwRam(int addr)
+    {
+        Cycles++;
+        int a = (BwSa1Bank * 0x2000) | (addr & 0x1fff);
+        return Snes.Mapper.ReadBwRam(a);
+    }
+
+    public void WriteSa1BwRam(int addr, int value)
+    {
+        Cycles++;
+        int a = (BwSa1Bank * 0x2000) | (addr & 0x1fff);
+        Snes.Mapper.WriteBwRam(a, value);
+    }
 
     private void ResetVector()
     {
@@ -296,6 +306,7 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     {
         var Mapper = Snes.Mapper;
         var cpuMap = Snes.CpuMap;
+
         for (int i = 0; i < 2; i++)
         {
             var map = i == 0 ? cpuMap : Sa1Map;
@@ -314,13 +325,14 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     {
         var Mapper = Snes.Mapper;
         var cpuMap = Snes.CpuMap;
-        cpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, Mapper.ReadSram, Mapper.WriteSram, _bwCpuBank);
-        cpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, Mapper.ReadSram, Mapper.WriteSram, _bwCpuBank);
+        cpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadCpuBwRam, WriteCpuBwRam, _bwCpuBank);
+        cpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadCpuBwRam, WriteCpuBwRam, _bwCpuBank);
+        Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadSa1BwRam, WriteSa1BwRam, _bwSa1Bank);
+        Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadSa1BwRam, WriteSa1BwRam, _bwSa1Bank);
     }
 
     public void Reset(string name, bool reset)
     {
-
     }
 
     public new void Save(BinaryWriter bw)

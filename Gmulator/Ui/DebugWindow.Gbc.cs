@@ -40,13 +40,11 @@ namespace Gmulator.Ui
 
             GetCpuState = Cpu.GetRegisters;
             GetCpuFlags = Cpu.GetFlags;
-            GetPpuState = Ppu.GetState;
-            GetApuState = Gbc.Apu.GetState;
         }
 
-        public override void Draw(Texture2D texture)
+        public override void Draw(Texture2D texture, float menuheight)
         {
-            base.Draw(texture);
+            base.Draw(texture, menuheight);
             base.DrawDebugger(Cpu.PC, Gbc.Logger.Logging, CpuType.Gbc);
             base.DrawRegisters();
             DrawCartInfo(Gbc.Mapper.GetInfo());

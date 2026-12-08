@@ -439,7 +439,7 @@ public unsafe class MemoryEditor
         }
     }
 
-    private void AddAccessBreakpoint(BpType type, RamType ramType,int index, string access)
+    private void AddAccessBreakpoint(BpType type, RamType ramType, int index, string access)
     {
         //if (TryHexParse(AddrInputBuf, out var addr))
         //    AddBreakpoint(addr & 0xff0000 | addr & 0xffff, type, ramType, index, access, -1, false);

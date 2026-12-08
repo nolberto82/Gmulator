@@ -19,8 +19,6 @@ public partial class Program
         if (Environment.CurrentDirectory == "C:\\WINDOWS\\system32")
             Directory.SetCurrentDirectory($"{AppContext.BaseDirectory}");
 
-
-
 #if DECKDEBUG || DECKRELEASE
         GuiDeck Gui = new();
         Gui.Init(true);

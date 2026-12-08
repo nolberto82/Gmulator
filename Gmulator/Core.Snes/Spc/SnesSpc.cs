@@ -549,7 +549,7 @@ public partial class SnesSpc : ISaveState, ICpu
         new("","C",$"{(_ps & 0x01) != 0}"),
         new("","Z",$"{(_ps & 0x02) != 0}"),
         new("","I",$"{(_ps & 0x04) != 0}"),
-        new("","H",$"{(_ps & 0x08) != 0}"),
+        new("-","H",$"{(_ps & 0x08) != 0}"),
         new("","B",$"{(_ps & 0x10) != 0}"),
         new("","P",$"{(_ps & 0x20) != 0}"),
         new("","V",$"{(_ps & 0x40) != 0}"),
@@ -560,7 +560,7 @@ public partial class SnesSpc : ISaveState, ICpu
     [
         new("","A",$"{A:X2}"),
         new("","X",$"{X:X2}"),
-        new("","Y",$"{Y:X2}"),
+        new("-","Y",$"{Y:X2}"),
         new("","P",$"{_ps:X2}"),
         new("","S",$"{_sp:X2}"),
     ];

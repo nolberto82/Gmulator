@@ -1,9 +1,10 @@
 ﻿using Gmulator.Interfaces;
+using System.Data;
 using System.Runtime.CompilerServices;
 
 namespace Gmulator.Core.Snes;
 
-public partial class SnesCpu : ISaveState, ICpu
+public unsafe partial class SnesCpu : ISaveState, ICpu
 {
     public const int FC = 1 << 0;
     public const int FZ = 1 << 1;
@@ -45,6 +46,8 @@ public partial class SnesCpu : ISaveState, ICpu
     public int FlagC => _ps & FC;
     public bool I => (_ps & FI) != 0;
     public int PBPC => _pbr << 16 | _pc;
+    private int Pbr16 => _pbr << 16;
+    private int Dbr16 => _dbr << 16;
     public Action Tick { get; set; }
 
     public int OpenBus { get; set; }
@@ -62,9 +65,15 @@ public partial class SnesCpu : ISaveState, ICpu
     private int _opCode;
     public int TestAddr { get; private set; }
 
+    private readonly int[] AddrModeLut;
+
     public SnesCpu()
     {
         CreateOpcodes();
+
+        AddrModeLut = new int[256];
+        for (int i = 0; i < 256; i++)
+            AddrModeLut[i] = Disasm[i].Mode;
     }
 
     public bool StepEnd(DebugState debugState)
@@ -134,7 +143,7 @@ public partial class SnesCpu : ISaveState, ICpu
                 break;
             case 2:
                 _pc = (ushort)_debugPC;
-                _debugAddr = GetAddressMode(Disasm[_opCode].Mode);
+                _debugAddr = GetAddressMode(AddrModeLut[_opCode]);
                 ExecOp(_opCode, _debugAddr);
                 _stepCounter = 0;
                 break;
@@ -164,10 +173,25 @@ public partial class SnesCpu : ISaveState, ICpu
     public virtual byte Read(int addr)
     {
         int speed = GetClockSpeed(addr);
-        Ppu?.Step(speed);
-        Snes?.HandleDma();
+        Ppu.Step(speed);
+        Snes.HandleDma();
         cycles++;
-        return (byte)(OpenBus = Snes?.ReadMemory(addr) & 0xff ?? 0);
+        byte value = (byte)(Snes.ReadMemory(addr) & 0xff);
+        OpenBus = value;
+        return value;
+    }
+
+    public byte ReadOp()
+    {
+        int pc = _pbr << 16 | _pc;
+        _pc++;
+        int speed = GetClockSpeed(pc);
+        Ppu.Step(speed);
+        Snes.HandleDma();
+        cycles++;
+        byte value = (byte)Snes.ReadMemory(pc);
+        OpenBus = value;
+        return value;
     }
 
     public virtual void Write(int addr, byte value)
@@ -278,8 +302,8 @@ public partial class SnesCpu : ISaveState, ICpu
         }
 #endif
 
-        int op = Read(_pbr << 16 | _pc++) & 0xff;
-        int addr = GetAddressMode(Disasm[op].Mode);
+        int op = ReadOp();
+        int addr = GetAddressMode(AddrModeLut[op]);
         ExecOp(op, addr);
     }
 
@@ -393,7 +417,7 @@ public partial class SnesCpu : ISaveState, ICpu
             new("","X",$"{(_ps & FX) != 0}"),
             new("","M",$"{(_ps & FM) != 0}"),
             new("","V",$"{(_ps & FV) != 0}"),
-            new("-","N",$"{(_ps & FN) != 0}"),
+            new("","N",$"{(_ps & FN) != 0}"),
             new("","E",$"{_emulationMode}"),
         ];
     }
@@ -402,7 +426,7 @@ public partial class SnesCpu : ISaveState, ICpu
     [
         new("","A",$"{_ra:X4}"),
         new("","X",$"{_rx:X4}"),
-        new("-","Y",$"{_ry:X4}"),
+        new("","Y",$"{_ry:X4}"),
         new("","S",$"{_sp:X4}"),
         new("-","D",$"{_dpr:X4}"),
         new("","DB",$"{_dbr:X2}"),

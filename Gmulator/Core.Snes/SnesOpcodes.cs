@@ -1,7 +1,7 @@
 using System.Text.Json.Serialization;
 
 namespace Gmulator.Core.Snes;
-public partial class SnesCpu
+public unsafe partial class SnesCpu
 {
 	public struct Opcode(string name, string oper, int id, int mode, bool imm, int size)
     {

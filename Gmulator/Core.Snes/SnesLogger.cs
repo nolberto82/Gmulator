@@ -259,7 +259,7 @@ public sealed class SnesLogger(Snes snes)
         if (!LogSa1) return;
         if (Outfile != null && Outfile.BaseStream.CanWrite)
         {
-            var (disasm, regtext, _, _) = Disassemble((int)(Snes?.Sa1?.PBPC), true);
+            var (disasm, _, _, _) = Disassemble((int)(Snes?.Sa1?.PBPC), true);
             Outfile.WriteLine($"{Snes.Sa1.PBPC:x6}  {disasm}");
         }
     }

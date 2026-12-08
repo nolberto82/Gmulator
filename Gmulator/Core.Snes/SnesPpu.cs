@@ -1,5 +1,6 @@
 ﻿using Gmulator.Interfaces;
 using Gmulator.Shared.LuaScript;
+using ImGuiNET;
 using System.Collections.Frozen;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -163,7 +164,6 @@ public sealed partial class SnesPpu : ISaveState, IPpu
     private bool _dramRefresh;
 
     private Snes Snes;
-    private LuaManager LuaApi => Snes.Lua;
 
     public int GetScanline() => VPos;
     public void ProcessHdma() => Dma.HandleHdma();
@@ -199,12 +199,20 @@ public sealed partial class SnesPpu : ISaveState, IPpu
     private SnesCpu Cpu;
     private SnesApu Apu;
     private SnesDma Dma;
+    private readonly uint[] _rgbaLut;
 
-    private readonly FrozenDictionary<int, int[][]> _layers;
+    private readonly uint[] _objColor;
+    private readonly uint[] _objPalette;
+    private readonly uint[] _objPriority;
+
     public SnesPpu()
     {
         _screenBuffer = new uint[SnesWidth * SnesHeight];
+        _objColor = new uint[256];
+        _objPalette = new uint[256];
+        _objPriority = new uint[256];
         _spriteScan = new SpriteData[32];
+
         for (int i = 0; i < _spriteScan.Length; i++)
             _spriteScan[i] = new();
 
@@ -214,7 +222,29 @@ public sealed partial class SnesPpu : ISaveState, IPpu
         _bgPixels = new uint[256];
         _xCoordsMode7 = new int[256];
         _yCoordsMode7 = new int[256];
-        _layers = DictLayers.ToFrozenDictionary();
+
+        byte[] _brightnessLut = new byte[512];
+        for (int i = 0; i < 512; i++)
+        {
+            int b = i >> 5;
+            int x = i % 32;
+            byte v = (byte)(b * x / 15);
+            _brightnessLut[i] = (byte)((v << 3) | (v >> 2));
+        }
+
+        _rgbaLut = new uint[0x10 * 0x8000];
+        for (int i = 0; i < 16; i++)
+        {
+            int bright = i << 5;
+            int table = i << 15;
+            for (int c = 0; c < 0x8000; c++)
+            {
+                int red = _brightnessLut[bright + (c & 0x1f)];
+                int green = _brightnessLut[bright + ((c >> 5) & 0x1f)];
+                int blue = _brightnessLut[bright + ((c >> 10) & 0x1f)];
+                _rgbaLut[table + c] = (uint)red | (uint)(green << 8) | (uint)(blue << 16) | 0xff000000;
+            }
+        }
     }
 
     public void SetSnes(Snes snes)
@@ -234,81 +264,70 @@ public sealed partial class SnesPpu : ISaveState, IPpu
         if (Snes.DbgState != DebugState.StepGsu)
             Snes?.Gsu?.Step(Cycles);
 
-        for (int i = 0; i < cycles / 2; i++)
+        int remaining = cycles & ~1;
+
+        ulong totalCycles = Cycles;
+        bool hIrq = GetHIrq;
+        bool vIrq = GetVIrq;
+        int hTarget = GetHTime;
+        int vTarget = GetVTime;
+        int irqState = (hIrq ? 1 : 0) | (vIrq ? 2 : 0);
+        int overscan = Overscan;
+        int length = VPos == 240 && (FrameCounter & 1) == 1 ? 1360 : 1364;
+        bool isnotframeskip = !Snes.FastForward || Snes.FastForward && FrameCounter % Snes.Config.FrameSkip == 0;
+
+        while (remaining > 0)
         {
-            Cycles += 2;
-
-            if (_autoJoyCounter >= 0)
-                _autoJoyCounter--;
-            else
-                _hvbJoy &= 0xfe;
-
-            if (VPos == 0 && HPos == 0)
-                InitHdma();
-
             if (HPos < 4 || HPos >= 1096)
             {
                 _hblank = true;
                 _hvbJoy |= 0x40;
-
             }
-            //else
-            //    _hvbJoy &= 0x3f;
 
-            if (GetHIrq && !GetVIrq)
+            switch (irqState)
             {
-                if (HPos == GetHTime * 4)
-                {
-                    SetIRQ();
-                    _timeUp = 0x80;
-                }
-            }
-            if (GetVIrq && VPos == GetVTime)
-            {
-                if (!GetHIrq)
-                {
-                    if (HPos == 0)
+                case 1:
+                    if (HPos == hTarget)
                     {
                         SetIRQ();
                         _timeUp = 0x80;
                     }
-                }
-                else if (HPos == GetHTime * 4)
-                {
-                    SetIRQ();
-                    _timeUp = 0x80;
-                }
+                    break;
+                case 2:
+                    if (VPos == vTarget && HPos == 0)
+                    {
+                        SetIRQ();
+                        _timeUp = 0x80;
+                    }
+                    break;
+                case 3:
+                    if (HPos == hTarget && VPos == vTarget)
+                    {
+                        SetIRQ();
+                        _timeUp = 0x80;
+                    }
+                    break;
             }
 
-            if (VPos < Overscan)
+            if (HPos == 0)
             {
-                if (HPos == 0)
+                if (VPos == 0)
+                    InitHdma();
+
+                if (VPos < overscan)
                 {
                     _hvbJoy &= 0x3f;
                     _hblank = false;
                     _oamAddr = _interOamAddr;
                 }
-
-                if (VPos != 0 && HPos == 1096)
-                {
-                    if (!_forcedBlank)
-                        EvaluateSprites(VPos);
-
-                    if (!Snes.FastForward || Snes.FastForward && FrameCounter % Snes.Config.FrameSkip == 0)
-                    {
-                        Render(VPos);
-                    }
-                }
-            }
-            else
-            {
-                if (VPos == Overscan && HPos == 0)
+                else if (VPos == overscan)
                 {
                     Apu.Step();
                     _hblank = true;
                     _vblank = true;
                     _hvbJoy |= 0xc0;
                     _rdNmi |= 0x80;
+
                     if ((_nmiTimEn & 0x80) != 0)
                         SetNmi();
 
@@ -320,29 +339,70 @@ public sealed partial class SnesPpu : ISaveState, IPpu
                     }
                 }
             }
-
-            if (HPos == 1136)
+            else if (HPos == 1096)
+            {
+                if (VPos < overscan)
+                {
+                    if (isnotframeskip && VPos != 0)
+                    {
+                        Render(VPos);
+                    }
+                }
+            }
+            else if (HPos == 1136)
             {
                 if (!_vblank)
                     ProcessHdma();
             }
 
-            HPos += 2;
+            int nextHPos = length;
+            if (HPos < 4)
+                nextHPos = 4;
+            else if (HPos < 536)
+                nextHPos = 536;
+            else if (HPos < 1096)
+                nextHPos = 1096;
+            else if (HPos < 1136)
+                nextHPos = 1136;
+
+            if ((irqState == 1 || (irqState == 3 && VPos == vTarget)) && hTarget > HPos && hTarget < nextHPos)
+                nextHPos = hTarget;
+
+            int step = nextHPos - HPos;
+            if (step > remaining)
+                step = remaining;
+
+            totalCycles += (ulong)step;
+            remaining -= step;
+
+            if (_autoJoyCounter >= 0)
+            {
+                _autoJoyCounter -= step >> 1;
+                if (_autoJoyCounter < 0)
+                    _hvbJoy &= 0xfe;
+            }
+
+            HPos += step;
+
             if (!_dramRefresh && HPos == 536)
             {
-                Cycles += 40;
-                HPos += 40;
+                if ((irqState == 1 || (irqState == 3 && VPos == vTarget)) && hTarget > HPos && hTarget < nextHPos)
+                {
+                    SetIRQ();
+                    _timeUp = 0x80;
+                }
                 _dramRefresh = true;
             }
 
-            if (HPos >= 1364)
+
+            if (HPos >= length)
             {
                 _hblank = false;
                 _dramRefresh = false;
                 _hvbJoy &= ~0x40;
-                HPos = 0;
-                VPos++;
-                if (VPos >= 262)
+                HPos -= length;
+
+                if (++VPos >= 262)
                 {
                     VPos = 0;
                     _vblank = false;
@@ -352,52 +412,85 @@ public sealed partial class SnesPpu : ISaveState, IPpu
                     if (!_forcedBlank)
                         EvaluateSprites(0);
                 }
+                length = VPos == 240 && (FrameCounter & 1) == 1 ? 1360 : 1364;
             }
         }
+
+        Cycles = totalCycles;
     }
 
     public void Render(int y)
     {
-        Span<int> bpp = new(DictLayers[_bgMode][_bgMode == 1 || _bgMode == 7 ? 4 : 2]);
+        if (_forcedBlank)
+        {
+            _screenBuffer.AsSpan(y * 256, 256).Fill(0xff000000u);
+            return;
+        }
+
+        int bright = _brightness << 15;
+
+        EvaluateSprites(y);
+
+        Span<bool> bgWindow = stackalloc bool[256];
+        if (_win1Enabled[5] || _win2Enabled[5])
+        {
+            for (int x = 0; x < 256; x++)
+                bgWindow[x] = GetWindow(5, x);
+        }
+
+        Span<bool> objWindow = stackalloc bool[256];
+        if ((_winMainBgs[4] || _winSubBgs[4]) && (_win1Enabled[4] || _win2Enabled[4]))
+        {
+            for (int x = 0; x < 256; x++)
+                objWindow[x] = GetWindow(4, x);
+        }
+
+        Span<uint> _lineColors = _screenBuffer.AsSpan(y * 256, 256);
+
+        Span<int> bpp = Bpp[_bgMode];
         int half;
-        uint rgb;
-        int mainColor, subColor, mainLayer, subLayer;
+        int mainColor, subColor, mainLayer;
 
         if (_bgMode == 7)
             InitCoordsMode7(y);
 
+        ref uint line = ref MemoryMarshal.GetReference(_lineColors);
+        ref uint rgba = ref MemoryMarshal.GetArrayDataReference(_rgbaLut);
+
         for (int x = 0; x < 256; x++)
         {
-            if (!_forcedBlank)
+            half = _colorMath[6] ? 1 : 0;
+
+            if (_bgMode < 7)
+                RenderMode(x, y, bpp);
+            else
+                RenderMode7(x, bpp);
+
+            RenderSprites(x, objWindow[x]);
+
+            bool clip = _clip switch
             {
-                if (y == 209)
-                { }
+                1 => !bgWindow[x],
+                2 => bgWindow[x],
+                3 => true,
+                _ => false
+            };
 
+            (mainColor, mainLayer) = GetPriority(_bgMode, _mainColors, _mainPriorities);
 
-                if (_bgMode < 7)
-                    RenderMode(x, y, bpp);
-                else
-                    RenderMode7(x, bpp);
+            if (clip)
+            {
+                mainColor = 0;
+                half = 0;
+            }
 
-                RenderSprites(x, y);
-
-                bool clip = _clip switch
+            bool mathEnabled = GetMathEnabled(mainLayer, _mainPalette[mainLayer], bgWindow[x]);
+            if (mathEnabled)
+            {
+                if (_addSub)
                 {
-                    1 => !GetWindow(5, x),
-                    2 or 3 => GetWindow(5, x),
-                    _ => false
-                };
-
-                (mainColor, mainLayer) = GetPriority(_bgMode, _mainColors, _mainPriorities);
-
-                if (clip)
-                    mainColor = 0;
-
-                half = _colorMath[6] ? 1 : 0;
-                if (GetMathEnabled(x, mainLayer, _mainPalette[mainLayer]) && _addSub)
-                {
-                    (subColor, subLayer) = GetPriority(_bgMode, _subColors, _subPriorities);
-                    if (subLayer == 5 && _bgMode != 7)
+                    (subColor, int subLayer) = GetPriority(_bgMode, _subColors, _subPriorities);
+                    if (subLayer == 5)
                     {
                         subColor = Fixed.Color;
                         half = 0;
@@ -406,51 +499,36 @@ public sealed partial class SnesPpu : ISaveState, IPpu
                 else
                     subColor = Fixed.Color;
 
-                float brightness = (float)(_brightness / 15f);
-                int mr = mainColor & 0x1f;
-                int mg = (mainColor >> 5) & 0x1f;
-                int mb = (mainColor >> 10) & 0x1f;
+                int mainRed = mainColor & 0x1f;
+                int mainGreen = (mainColor >> 5) & 0x1f;
+                int mainBlue = (mainColor >> 10) & 0x1f;
 
-                int red = mr, green = mg, blue = mb;
-                int sr, sg, sb;
+                int subRed = subColor & 0x1f;
+                int subGreen = (subColor >> 5) & 0x1f;
+                int subBlue = (subColor >> 10) & 0x1f;
 
-                if (GetMathEnabled(x, mainLayer, _mainPalette[mainLayer]))
+                if (!_colorMath[7])
                 {
-                    sr = subColor & 0x1f;
-                    sg = (subColor >> 5) & 0x1f;
-                    sb = (subColor >> 10) & 0x1f;
-                    if (!_colorMath[7])
-                    {
-                        red += sr; green += sg; blue += sb;
-                        red = (red > 0x1f ? 0x1f : red) >> half;
-                        green = (green > 0x1f ? 0x1f : green) >> half;
-                        blue = (blue > 0x1f ? 0x1f : blue) >> half;
-                    }
-                    else
-                    {
-                        red -= sr; green -= sg; blue -= sb;
-                        red = (red < 0 ? 0 : red) >> half;
-                        green = (green < 0 ? 0 : green) >> half;
-                        blue = (blue < 0 ? 0 : blue) >> half;
-                    }
+                    mainRed = Math.Min(0x1f, mainRed + subRed) >> half;
+                    mainGreen = Math.Min(0x1f, mainGreen + subGreen) >> half;
+                    mainBlue = Math.Min(0x1f, mainBlue + subBlue) >> half;
+                }
+                else
+                {
+                    mainRed = Math.Max(0, mainRed - subRed) >> half;
+                    mainGreen = Math.Max(0, mainGreen - subGreen) >> half;
+                    mainBlue = Math.Max(0, mainBlue - subBlue) >> half;
                 }
 
-                red = (int)(red * brightness); green = (int)(green * brightness); blue = (int)(blue * brightness);
-                rgb = (uint)((red << 3 | red >> 2) & 0xff | ((green << 3 | green >> 2) & 0xff) << 8 | ((blue << 3 | blue >> 2) & 0xff) << 16);
+                mainColor = mainRed | mainGreen << 5 | mainBlue << 10;
             }
-            else
-                rgb = 0;
 
-            _screenBuffer[VPos * 256 + x] = 0xff000000 | rgb;
-            //ReadOnlySpan<byte> span = MemoryMarshal.Cast<uint, byte>(_screenBuffer.AsSpan());
-            //File.WriteAllBytes("pixels", span);
+            Unsafe.Add(ref line, x) = Unsafe.Add(ref rgba, bright + (mainColor & 0x7fff));
         }
     }
 
     private void RenderMode(int x, int y, Span<int> bpp)
     {
-        int mapaddr, color, pixel, palette;
-        int mx = 0, my = 0, row, col;
         for (int i = 0; i < bpp.Length; i++)
         {
             int paletteOffset = _bgMode == 0 ? i * 32 : 0;
@@ -458,116 +536,147 @@ public sealed partial class SnesPpu : ISaveState, IPpu
             _mainColors[i] = 0;
             _subColors[i] = 0;
             _mainPriorities[i] = 0;
+            _subPriorities[i] = 0;
 
-            if (!_mainBgs[i] && !_subBgs[i])
+            bool mainEnabled = _mainBgs[i] && !(_winMainBgs[i] && GetWindow(i, x));
+            bool subEnabled = _subBgs[i] && !(_winSubBgs[i] && GetWindow(i, x));
+
+            if (!mainEnabled && !subEnabled)
                 continue;
 
-            if (_mosaicEnabled[i])
+            int sx = x + _bgScrollX[i];
+            int sy = y + _bgScrollY[i];
+
+            if (_mosaicEnabled[i] && _mosaicSize != 0)
             {
-                mx = _mosaicSize != 0 ? (x % _mosaicSize) : 0;
-                my = _mosaicSize != 0 ? (y % _mosaicSize) : 0;
+                sx -= x % _mosaicSize;
+                sy -= y % _mosaicSize;
             }
 
-            int sx = (ushort)(x - mx + _bgScrollX[i]);
-            int sy = (ushort)(y - my + _bgScrollY[i]);
-            int tx = sx;
+            sx &= 0xffff;
+            sy &= 0xffff;
 
-            if (_bgMode == 2)
+            if (_bgMode == 2 && i < 2 && x >= 8)
             {
-                if (x > 7)
-                {
-                    int xOff = x + (_bgScrollX[i] & 7);
-                    int hOff = GetMode2Tile(xOff - 8 + (_bgScrollX[2] & ~7), _bgScrollY[2], _bgMapbase[2]);
-                    int vOff = GetMode2Tile(xOff - 8 + (_bgScrollX[2] & ~7), _bgScrollY[2] + 8, _bgMapbase[2]);
-                    var bit = i == 0 ? 0x2000 : 0x4000;
-                    if ((hOff & bit) != 0)
-                        sx = xOff + (hOff & ~7) & 0x3f8;
-                    if ((vOff & bit) != 0)
-                        sy = (y + vOff) & 0x3ff;
-                }
+                int xOff = x + (_bgScrollX[i] & 7);
+                int hOff = GetMode2Tile(xOff - 8 + (_bgScrollX[2] & ~7), _bgScrollY[2], _bgMapbase[2]);
+                int vOff = GetMode2Tile(xOff - 8 + (_bgScrollX[2] & ~7), _bgScrollY[2] + 8, _bgMapbase[2]);
+                var bit = i == 0 ? 0x2000 : 0x4000;
+                if ((hOff & bit) != 0)
+                    sx = xOff + (hOff & ~7) & 0x3ff;
+                if ((vOff & bit) != 0)
+                    sy = (y + vOff) & 0x3ff;
             }
 
-            col = sx >> 3;
-            row = sy >> (_bgCharSize[i] ? 4 : 3);
+            int shift = _bgCharSize[i] ? 4 : 3;
+            int col = sx >> 3;
+            int row = sy >> shift;
 
             if (_bgCharSize[i])
                 col >>= 1;
 
-            mapaddr = _bgMapbase[i] | ((row & 0x1f) << 5 | (col & 0x1f));
+            int mapaddr = _bgMapbase[i] + ((row & 0x1f) << 5) + (col & 0x1f);
             mapaddr += _bgSizeX[i] == 0x1ff ? ((col & 0x20) << 5) : 0;
             mapaddr += _bgSizeY[i] == 0x1ff ? ((row & 0x20) << (_bgSizeX[i] == 0x1ff ? 6 : 5)) : 0;
             mapaddr &= 0x7fff;
+            var (color, pixel, _) = GetColor(sx, sy, mapaddr, _bgTilebase[i], _bgCharSize[i], bpp[i], paletteOffset);
 
-            (color, pixel, palette) = GetColor(tx, sy, mapaddr, _bgTilebase[i], _bgCharSize[i], bpp[i], paletteOffset);
-
-            if (_mainBgs[i] && pixel != 0)
+            if (pixel != 0)
             {
-                _mainColors[i] = color | 1;
-                _mainPalette[i] = palette;
-                _mainPriorities[i] = (_vram[mapaddr] >> 13) & 1;
-                _mainLayer = i;
+                if (mainEnabled)
+                {
+                    _mainColors[i] = color | 0x8000;
+                    _mainPalette[i] = pixel;
+                    _mainPriorities[i] = (_vram[mapaddr] >> 13) & 1;
+                    _mainLayer = i;
+                }
 
-                if (_winMainBgs[i] && GetWindow(i, x))
-                    _mainColors[i] = 0;
+                if (subEnabled)
+                {
+                    _subColors[i] = color | 0x8000;
+                    _subPalette[i] = pixel;
+                    _subPriorities[i] = (_vram[mapaddr] >> 13) & 1;
+                    _subLayer = i;
+                }
             }
-
-            if (_subBgs[i] && pixel != 0)
-            {
-                _subColors[i] = color | 1;
-                _subPalette[i] = palette;
-                _subPriorities[i] = (_vram[mapaddr] >> 13) & 1;
-                _subLayer = i;
-
-                if (_subBgs[i] && GetWindow(i, x))
-                    _subColors[i] = 0;
-            }
-
         }
     }
 
     private void RenderMode7(int x, Span<int> bpp)
     {
-        int mapaddr;
+        int fx = _flipXMode7 ? 255 - x : x;
+        var ox = _xCoordsMode7[fx] >> 8;
+        var oy = _yCoordsMode7[fx] >> 8;
+
+        bool transparent = false;
+        if (_largeMapMode7 && (ox < 0 || oy < 0 || ox >= 1024 || oy >= 1024))
+        {
+            if (_fill0Mode7)
+            {
+                ox &= 7;
+                oy &= 7;
+            }
+            else
+                transparent = true;
+        }
+
+        int mapaddr = (((oy & 0x3ff) >> 3) * 128 + ((ox & 0x3ff) >> 3)) & 0x7fff;
+
         for (int i = 0; i < bpp.Length; i++)
         {
-
-            int fx = _flipXMode7 ? 255 - x : x;
-            var ox = _xCoordsMode7[fx] >>= 8;
-            var oy = _yCoordsMode7[fx] >>= 8;
-
             _mainColors[i] = 0;
-            //_mainPalette[i] = 0;
-            //_mainPriorities[i] = 0;
+            _mainPalette[i] = 0;
+            _mainPriorities[i] = 0;
+            _subColors[i] = 0;
+            _subPriorities[i] = 0;
 
-            bool transparent = false;
-            if (_largeMapMode7 && (ox < 0 || oy < 0 || ox >= 1024 || oy >= 1024))
+
+            if (transparent)
+                continue;
+
+            bool mainEnabled = _mainBgs[i] && !(_winMainBgs[i] && GetWindow(i, x));
+            bool subEnabled = _subBgs[i] && !(_winSubBgs[i] && GetWindow(i, x));
+
+            if (!mainEnabled && !subEnabled)
+                continue;
+
+            var (_, pixel, _) = GetColor(ox, oy, mapaddr, _bgTilebase[i], _bgCharSize[i], bpp[i], 0);
+
+            int priority = 0;
+            if (i == 1)
             {
-                if (_fill0Mode7)
-                {
-                    ox &= 7;
-                    oy &= 7;
-                }
-                else
-                    transparent = true;
+                priority = (pixel >> 7) & 1;
+                pixel &= 0x7f;
             }
 
+            if (pixel != 0)
+            {
+                ushort color = (ushort)(_cram[pixel] | 0x8000);
 
-            mapaddr = (((oy & 0x3ff) >> 3) * 128 + ((ox & 0x3ff) >> 3)) & 0x7fff;
+                if (mainEnabled)
+                {
+                    _mainColors[i] = color | 0x8000;
+                    _mainPriorities[i] = priority;
+                    _mainLayer = i;
+                }
 
-            (_mainColors[i], _, _) = GetColor(ox, oy, mapaddr, _bgTilebase[i], _bgCharSize[i], bpp[i], 0);
-
-            if (transparent || (_winMainBgs[i] && !GetWindow(5, x)))
-                _mainColors[i] = 0;
+                if (subEnabled)
+                {
+                    _subColors[i] = color | 0x8000;
+                    _subPriorities[i] = priority;
+                    _subLayer = i;
+                }
+            }
         }
     }
 
     private void InitCoordsMode7(int y)
     {
         int ry = _flipYMode7 ? 255 - y : y;
-        var hx = ((short)(_scrollXMode7 << 3) >> 3);
-        var hy = ((short)(_scrollYMode7 << 3) >> 3);
-        int cx = ((short)(_m7X << 3) >> 3);
-        int cy = ((short)(_m7Y << 3) >> 3);
+        var hx = (short)(_scrollXMode7 << 3) >> 3;
+        var hy = (short)(_scrollYMode7 << 3) >> 3;
+        int cx = (short)(_m7X << 3) >> 3;
+        int cy = (short)(_m7Y << 3) >> 3;
         int dx = hx - cx;
         int dy = hy - cy;
         int ch = (dx & 0x2000) != 0 ? dx | ~0x3ff : dx & 0x3ff;
@@ -581,71 +690,48 @@ public sealed partial class SnesPpu : ISaveState, IPpu
         }
     }
 
-    private void RenderSprites(int x, int y)
+    private void RenderSprites(int x, bool window)
     {
-        bool main = _mainBgs[4];// && !GetWindow(4, x);
-        bool sub = _subBgs[4];// && !GetWindow(4, x);
-        if (main || sub)
+        _mainColors[4] = 0;
+        _subColors[4] = 0;
+        _mainPriorities[4] = 0;
+        _subPriorities[4] = 0;
+
+        if (_objColor[x] != 0)
         {
-            _mainColors[4] = _subColors[4] = 0;
-            _mainPriorities[4] = _subPriorities[4] = 0;
-            for (int i = 0; i < _spritesPerScanline; i++)
+            bool main = _mainBgs[4] && !(_winMainBgs[4] && window);
+            bool sub = _subBgs[4] && !(_winSubBgs[4] && window);
+
+            if (main)
             {
-                var s = _spriteScan[i];
-                if (s.Y == 224) continue;
-                if (s.X == -256 || s.X > 256) continue;
-                int fx = x - s.X;
-                int fy = y - s.Y;
+                _mainColors[4] = (int)_objColor[x];
+                _mainPalette[4] = (int)_objPalette[x];
+                _mainPriorities[4] = (int)_objPriority[x];
+            }
 
-                if (fx < 0 || fx >= s.Width) continue;
-                if ((s.Attrib & 0x40) != 0)
-                    fx = s.Width - fx - 1;
-
-                if ((s.Attrib & 0x80) != 0)
-                    fy = s.Height - fy - 1;
-
-                int baseaddr = _objTable1 + ((s.Attrib & 1) != 0 ? _objTable2 : 0);
-                int spraddr = baseaddr + (s.Tile + (fx / 8)) * 16 + ((byte)fy & 7) + (byte)fy / 8 * 256;
-                int colorid = GetPixel(spraddr, 7 - fx & 7, 4);
-                int palid = (s.Attrib & 0x0e) >> 1;
-                int palette = (0x80 + palid * 16 + colorid) & 0xff;
-                int color = _cram[palette];
-
-                if (colorid != 0)
-                {
-                    if (_winMainBgs[4] && GetWindow(4, x))
-                        continue;
-
-                    if (main)
-                    {
-                        _mainColors[4] = color | 1;
-                        _mainPalette[4] = palette;
-                        _mainPriorities[4] = s.Priority;
-                        _mainLayer = 4;
-                    }
-
-                    if (sub)
-                    {
-                        _subColors[4] = color | 1;
-                        _subPalette[4] = palette;
-                        _subPriorities[4] = s.Priority;
-                        _subLayer = 4;
-                    }
-                    break;
-                }
+            if (sub)
+            {
+                _subColors[4] = (int)_objColor[x];
+                _subPalette[4] = (int)_objPalette[x];
+                _subPriorities[4] = (int)_objPriority[x];
             }
         }
     }
 
     private void EvaluateSprites(int y)
     {
+        Array.Clear(_objColor);
+
+        if (!_mainBgs[4] && !_subBgs[4])
+        {
+            _spritesPerScanline = 0;
+            return;
+        }
+
         int count = _spritesPerScanline = 0;
         int number = _objPrioRotation ? (_interOamAddr & 0x1fc) / 4 : 0;
         for (int i = 0; i < 128; i++)
         {
-            if (count > 31)
-                break;
-
             var v = _oam[0x200 + (number >> 2)];
             var t = v >> ((number << 1) & 6);
             var highbit = t & 1;
@@ -664,28 +750,65 @@ public sealed partial class SnesPpu : ISaveState, IPpu
                 _spriteScan[count].Width = width;
                 _spriteScan[count].Height = height;
                 _spriteScan[count].Id = number;
-                count++;
+
+                if (++count > 31)
+                    break;
             }
             number = (number + 1) & 0x7f;
         }
         _spritesPerScanline = count;
+
+        for (int i = _spritesPerScanline - 1; i >= 0; i--)
+        {
+            var s = _spriteScan[i];
+            if (s.Y == 224 || s.X <= -s.Width | s.X >= 256)
+                continue;
+
+            int baseaddr = _objTable1 + ((s.Attrib & 1) != 0 ? _objTable2 : 0);
+
+            int start = Math.Max(s.X, 0);
+            int end = Math.Min(s.X + s.Width, 256);
+
+            for (int x = start; x < end; x++)
+            {
+                int fx = x - s.X;
+                byte fy = (byte)(y - s.Y);
+
+                if ((s.Attrib & 0x40) != 0)
+                    fx = s.Width - fx - 1;
+
+                if ((s.Attrib & 0x80) != 0)
+                    fy = (byte)(s.Height - fy - 1);
+
+                int spraddr = baseaddr + (s.Tile + (fx >> 3)) * 16 + ((byte)fy & 7) + ((byte)(fy >> 3) << 8);
+                int colorid = GetPixel(spraddr, 7 - (fx & 7), 4);
+                int palid = (s.Attrib & 0x0e) >> 1;
+
+                if (colorid != 0)
+                {
+                    int palette = (0x80 + palid * 16 + colorid) & 0xff;
+                    _objColor[x] = (uint)(_cram[palette] | 0x8000);
+                    _objPalette[x] = (uint)palette;
+                    _objPriority[x] = (uint)s.Priority;
+                }
+            }
+        }
     }
 
     private bool GetWindow(int i, int x)
     {
-        if (!_win1Enabled[i] && !_win2Enabled[i])
+        bool win1 = _win1Enabled[i];
+        bool win2 = _win2Enabled[i];
+        if (!win1 && !win2)
             return false;
 
-        bool w1 = x >= _w1Left && x <= _w1Right;
-        bool w2 = x >= _w2Left && x <= _w2Right;
+        bool w1 = (x >= _w1Left && x <= _w1Right) ^ _win1Inverted[i];
+        bool w2 = (x >= _w2Left && x <= _w2Right) ^ _win2Inverted[i];
 
-        if (_win1Enabled[i] && !_win2Enabled[i])
-            return _win1Inverted[i] ? !w1 : w1;
-        if (!_win1Enabled[i] && _win2Enabled[i])
-            return _win2Inverted[i] ? !w2 : w2;
-
-        if (_win1Inverted[i]) w1 = !w1;
-        if (_win2Inverted[i]) w2 = !w2;
+        if (win1 && !win2)
+            return w1;
+        if (!win1 && win2)
+            return w2;
 
         return _winLogic[i] switch
         {
@@ -697,177 +820,120 @@ public sealed partial class SnesPpu : ISaveState, IPpu
         };
     }
 
-    private bool GetMathEnabled(int x, int layer, int palette)
+    private bool GetMathEnabled(int layer, int palette, bool window)
     {
-        if (_prevent == 1 && !GetWindow(5, x))
+        if (_prevent == 3)
             return false;
-        else if ((_prevent == 2 || _prevent == 3) && GetWindow(5, x))
+        if (_prevent == 1 && !window)
+            return false;
+        else if (_prevent == 2 && window)
             return false;
 
-        if (_colorMath[layer] && (layer != 4 || palette >= 0xc0))
-            return true;
-
-        return false;
+        return _colorMath[layer] && (layer != 4 || palette >= 0xc0);
     }
 
     private (int, int) GetPriority(int mode, int[] colors, int[] priorities)
     {
-        int[][] layerArr = _layers[mode];
-        int[] layer0 = layerArr[0];
-        int[] layer1 = layerArr[1];
-        switch (mode)
+        int[][] layerArr = _layersPriority[mode];
+
+        bool isExt = (mode == 1 && _mode1Bg3Priority) || (mode == 7 && _extBgMode);
+        int offset = isExt ? 1 : 0;
+        int stride = (mode == 1 || mode == 7) ? 2 : 1;
+
+        int[] layer0 = layerArr[offset];
+        int[] layer1 = layerArr[offset + stride];
+
+        ref int loRef = ref MemoryMarshal.GetArrayDataReference(layer0);
+        ref int l1Ref = ref MemoryMarshal.GetArrayDataReference(layer1);
+        ref int colorsRef = ref MemoryMarshal.GetArrayDataReference(colors);
+        ref int prioritiesRef = ref MemoryMarshal.GetArrayDataReference(priorities);
+
+        int length = layer0.Length;
+        for (int i = 0; i < length; i++)
         {
-            case 0 or 2 or 3 or 4 or 5 or 6:
-                for (int i = 0, len = layer0.Length; i < len; i++)
-                {
-                    int layer = layer0[i];
-                    int priority = layer1[i];
-                    if (priorities[layer] == priority && (colors[layer] & 1) != 0)
-                        return (colors[layer], layer);
-                }
-                break;
-
-            case 1:
-            {
-                int n = _mode1Bg3Priority ? 1 : 0;
-                int[] layerN0 = layerArr[n + 0];
-                int[] layerN2 = layerArr[n + 2];
-                for (int i = 0, len = layerN0.Length; i < len; i++)
-                {
-                    int layer = layerN0[i];
-                    int priority = layerN2[i];
-                    if (layer == 2 && n == 1 && priorities[layer] == priority && (colors[layer] & 1) != 0)
-                        return (colors[2], 2);
-                    if (priorities[layer] == priority && (colors[layer] & 1) != 0)
-                        return (colors[layer], layer);
-                    if (layer == 2 && n == 0 && priorities[layer] == priority && (colors[layer] & 1) != 0)
-                        return (colors[2], 2);
-                }
-            }
-            break;
-
-            case 7:
-            {
-                int n = _extBgMode ? 1 : 0;
-                int[] layerN0 = layerArr[n + 0];
-                int[] layerN2 = layerArr[n + 2];
-                for (int i = 0, len = layerN0.Length; i < len; i++)
-                {
-                    int layer = layerN0[i];
-                    int priority = layerN2[i];
-                    if (priorities[layer] == priority && (colors[layer] & 1) != 0)
-                        return (colors[layer], layer);
-                }
-            }
-            break;
+            int layer = Unsafe.Add(ref loRef, i);
+            int color = Unsafe.Add(ref colorsRef, layer);
+            if ((color & 0x8000) != 0 && Unsafe.Add(ref prioritiesRef, layer) == Unsafe.Add(ref l1Ref, i))
+                return (color & 0x7fff, layer);
         }
-        return (_cram[0], 5);
+
+        return (MemoryMarshal.GetArrayDataReference(_cram), 5);
     }
 
     private (int, int, int) GetColor(int sx, int sy, int mapaddr, int tilebase, bool bigchar, int bpp, int paloff)
     {
-        int pixel = 0;
-        int palette;
-        ushort vramVal = _vram[mapaddr];
+        ref ushort vram = ref MemoryMarshal.GetArrayDataReference(_vram);
+        ushort value = Unsafe.Add(ref vram, mapaddr & 0x7fff);
 
         if (_bgMode < 7)
         {
-            bool flipx = ((vramVal >> 14) & 1) != 0;
-            bool flipy = ((vramVal >> 15) & 1) != 0;
-            int fx = flipx ? (7 - ((sx ^ 7) & 7)) : (7 - (sx & 7));
-            int fy = flipy ? ((sy ^ 7) & 7) : (sy & 7);
-            int tileid = vramVal & 0x3ff;
+            int flipx = (value >> 14) & 1;
+            int flipy = (value >> 15) & 1;
+            int fineX = (sx & 7) ^ ((flipx ^ 1) * 7);
+            int fineY = (sy & 7) ^ (flipy * 7);
+            int tileid = value & 0x3ff;
 
             if (bigchar)
             {
-                int sx8 = sx & 8;
-                int sy8 = sy & 8;
-                tileid += (sx8 != 0) ? (flipx ? 0 : 1) : (flipx ? 1 : 0);
-                tileid += (sy8 != 0) ? (flipy ? 0 : 16) : (flipy ? 16 : 0);
+                tileid += ((sx >> 3) & 1) ^ flipx;
+                tileid += (((sy >> 3) & 1) ^ flipy) << 4;
             }
 
-            int palid = (vramVal >> 10) & 7;
-            int ta = tilebase + tileid * bpp * 4 + fy;
-            pixel = GetPixel(ta, fx, bpp);
+            int tileAddress = tilebase + (tileid * bpp << 2) + fineY;
+            int pixel = GetPixel(tileAddress, fineX, bpp);
+            if (pixel == 0)
+                return (0, 0, 0);
 
-            int paletteSize = bpp switch { 4 => 16, 8 => 256, _ => 4 };
-            palette = paloff + palid * paletteSize + pixel;
-            ushort color = _cram[palette & 0xff];
-            return (color | (pixel != 0 ? 1 : 0), pixel, palette);
+            if (bpp < 8)
+            {
+                int palid = (value >> 10) & 7;
+                int paletteSize = bpp switch { 4 => 16, 8 => 256, _ => 4 };
+                pixel = paloff + palid * paletteSize + pixel;
+            }
+
+            ref ushort cram = ref MemoryMarshal.GetArrayDataReference(_cram);
+            ushort color = Unsafe.Add(ref cram, pixel & 0xff);
+            return (color, pixel, pixel);
         }
         else
         {
-            int tileid = vramVal & 0xff;
-            int ta = (tileid * 64 + ((sy & 7) * 8) + (sx & 7)) & 0x3fff;
-            palette = _vram[ta] >> 8;
-            if (palette == 0)
+            int tileid = value & 0xff;
+            int ta = ((tileid << 6) + ((sy & 7) << 3) + (sx & 7)) & 0x3fff;
+            int pixel = Unsafe.Add(ref vram, ta) >> 8;
+            if (pixel == 0)
                 return (0, 0, 0);
-            ushort color = _cram[palette & 0x7f];
-            return (color | 1, pixel, palette);
+
+            ref ushort cram = ref MemoryMarshal.GetArrayDataReference(_cram);
+            ushort color = Unsafe.Add(ref cram, pixel & 0xff);
+            return (color, pixel, pixel);
         }
     }
 
     private int GetMode2Tile(int x, int y, int mapaddr)
     {
-        int col = x >> 3;
-        int row = y >> (_bgCharSize[2] ? 4 : 3);
-        int offset = (row & 0x1f) << 5 | (col & 0x1f);
-        if ((col & 0x20) != 0)
-            offset += 0x400;
-        if ((row & 0x20) != 0)
-            offset += 0x800;
-
-        return _vram[(mapaddr + offset) & 0x7fff];
+        int shift = _bgCharSize[2] ? 4 : 3;
+        int col = x >> shift;
+        int row = y >> shift;
+        int offset = (row & 0x1f) << 5 | (col & 0x1f) |
+            ((row & 0x20) << 5) |
+            ((col & 0x20) << 6);
+        ref ushort vram = ref MemoryMarshal.GetArrayDataReference(_vram);
+        return Unsafe.Add(ref vram, (mapaddr + offset) & 0x7fff);
     }
 
     private int GetPixel(int tileAddr, int fx, int bpp)
     {
-        tileAddr &= 0x7fff;
-        switch (bpp)
+        int color = 0;
+        int plane = bpp >> 1;
+        int high = fx + 8;
+        ref ushort vram = ref MemoryMarshal.GetArrayDataReference(_vram);
+        for (int i = 0; i < plane; i++)
         {
-            case 2:
-            {
-                byte b0 = (byte)_vram[tileAddr];
-                byte b1 = (byte)(_vram[tileAddr] >> 8);
-                int bit0 = (b0 >> fx) & 1;
-                int bit1 = (b1 >> fx) & 1;
-                return bit0 | (bit1 << 1);
-            }
-            case 4:
-            {
-                byte b0 = (byte)_vram[tileAddr];
-                byte b1 = (byte)(_vram[tileAddr] >> 8);
-                byte b2 = (byte)_vram[tileAddr + 8];
-                byte b3 = (byte)(_vram[tileAddr + 8] >> 8);
-                int bit0 = (b0 >> fx) & 1;
-                int bit1 = (b1 >> fx) & 1;
-                int bit2 = (b2 >> fx) & 1;
-                int bit3 = (b3 >> fx) & 1;
-                return bit0 | (bit1 << 1) | (bit2 << 2) | (bit3 << 3);
-            }
-            case 8:
-            {
-                byte b0 = (byte)_vram[tileAddr];
-                byte b1 = (byte)(_vram[tileAddr] >> 8);
-                byte b2 = (byte)_vram[tileAddr + 8];
-                byte b3 = (byte)(_vram[tileAddr + 8] >> 8);
-                byte b4 = (byte)_vram[tileAddr + 16];
-                byte b5 = (byte)(_vram[tileAddr + 16] >> 8);
-                byte b6 = (byte)_vram[tileAddr + 24];
-                byte b7 = (byte)(_vram[tileAddr + 24] >> 8);
-                int bit0 = (b0 >> fx) & 1;
-                int bit1 = (b1 >> fx) & 1;
-                int bit2 = (b2 >> fx) & 1;
-                int bit3 = (b3 >> fx) & 1;
-                int bit4 = (b4 >> fx) & 1;
-                int bit5 = (b5 >> fx) & 1;
-                int bit6 = (b6 >> fx) & 1;
-                int bit7 = (b7 >> fx) & 1;
-                return bit0 | (bit1 << 1) | (bit2 << 2) | (bit3 << 3)
-                     | (bit4 << 4) | (bit5 << 5) | (bit6 << 6) | (bit7 << 7);
-            }
+            ushort value = Unsafe.Add(ref vram, tileAddr + (i << 3) & 0x7fff);
+            int bits = (value >> fx) & 1 | ((value >> high) & 1) << 1;
+            color |= bits << (i << 1);
         }
-        return 0;
+        return color;
     }
 
     public int ReadByte(int addr)
@@ -965,33 +1031,44 @@ public sealed partial class SnesPpu : ISaveState, IPpu
         Array.Fill(_screenBuffer, 0xff000000);
     }
 
-    private readonly Dictionary<int, int[][]> DictLayers = new()
-    {
-        [0] = [[4, 0, 1, 4, 0, 1, 4, 2, 3, 4, 2, 3],
-               [3, 1, 1, 2, 0, 0, 1, 1, 1, 0, 0, 0],
-               [2, 2, 2, 2]],
-        [1] = [[4, 0, 1, 4, 0, 1, 4, 2, 4, 2], [2, 4, 0, 1, 4, 0, 1, 4, 4, 2],
-               [3, 1, 1, 2, 0, 0, 1, 1, 0, 0], [1, 3, 1, 1, 2, 0, 0, 1, 0, 0],
-               [4, 4, 2]],
-        [2] = [[4, 0, 4, 1, 4, 0, 4, 1],
-               [3, 1, 2, 1, 1, 0, 0, 0],
-               [4, 4]],
-        [3] = [[4, 0, 4, 1, 4, 0, 4, 1],
-               [3, 1, 2, 1, 1, 0, 0, 0],
-               [8, 4]],
-        [4] = [[4, 0, 4, 1, 4, 0, 4, 1],
-               [3, 1, 2, 1, 1, 0, 0, 0],
-               [8, 2]],
-        [5] = [[4, 0, 4, 1, 4, 0, 4, 1],
-               [3, 1, 2, 1, 1, 0, 0, 0],
-               [4, 2]],
-        [6] = [[4, 0, 4, 4, 0, 4],
-               [3, 1, 2, 1, 0, 0],
-               [4]],
-        [7] = [[4, 4, 1, 4, 0, 4, 1], [4, 4, 1, 4, 0, 4, 1],
-               [3, 2, 1, 1, 0, 0, 0], [3, 2, 1, 1, 0, 0, 0],
-               [8]],
-    };
+    private readonly int[][][] _layersPriority =
+    [
+       [ [4, 0, 1, 4, 0, 1, 4, 2, 3, 4, 2, 3],
+         [3, 1, 1, 2, 0, 0, 1, 1, 1, 0, 0, 0] ],
+
+       [ [4, 0, 1, 4, 0, 1, 4, 2, 4, 2], [2, 4, 0, 1, 4, 0, 1, 4, 4, 2],
+         [3, 1, 1, 2, 0, 0, 1, 1, 0, 0], [1, 3, 1, 1, 2, 0, 0, 1, 0, 0] ],
+
+       [ [4, 0, 4, 1, 4, 0, 4, 1],
+         [3, 1, 2, 1, 1, 0, 0, 0] ],
+
+       [ [4, 0, 4, 1, 4, 0, 4, 1],
+         [3, 1, 2, 1, 1, 0, 0, 0] ],
+
+       [ [4, 0, 4, 1, 4, 0, 4, 1],
+         [3, 1, 2, 1, 1, 0, 0, 0] ],
+
+       [ [4, 0, 4, 1, 4, 0, 4, 1],
+         [3, 1, 2, 1, 1, 0, 0, 0] ],
+
+       [ [4, 0, 4, 4, 0, 4],
+         [3, 1, 2, 1, 0, 0] ],
+
+       [ [4, 4, 1, 4, 0, 4, 1], [4, 4, 1, 4, 0, 4, 1],
+         [3, 2, 1, 1, 0, 0, 0], [3, 2, 1, 1, 0, 0, 0] ],
+    ];
+
+    private readonly int[][] Bpp =
+    [
+       [2, 2, 2, 2],
+       [4, 4, 2],
+       [4, 4],
+       [8, 4],
+       [8, 2],
+       [4, 2],
+       [4],
+       [8],
+    ];
 
     public struct SpriteData
     {

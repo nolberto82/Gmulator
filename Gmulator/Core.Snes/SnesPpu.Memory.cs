@@ -154,12 +154,12 @@ public sealed partial class SnesPpu
                 }
                 break;
             case 0x210b:
-                _bgTilebase[addr - 0xb & 0xff] = (value & 0xf) << 12;
-                _bgTilebase[addr - 0xb + 1 & 0xff] = (value >> 4) << 12;
+                _bgTilebase[0] = (value & 0x0f) << 12;
+                _bgTilebase[1] = ((value >> 4) & 0x0f) << 12;
                 break;
             case 0x210c:
-                _bgTilebase[addr - 0xb + 1 & 0xff] = (value & 0xf) << 12;
-                _bgTilebase[addr - 0xb + 2 & 0xff] = (value >> 4) << 12;
+                _bgTilebase[2] = (value & 0x0f) << 12;
+                _bgTilebase[3] = ((value >> 4) & 0x0f) << 12;
                 break;
             case 0x210d:
                 _scrollXMode7 = ((value << 8) | _mode7Latch) & 0x1fff;

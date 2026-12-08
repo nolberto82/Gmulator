@@ -12,9 +12,9 @@ public class Config
     [JsonIgnore]
     public int RotateAB { get; set; }
 
-    private string _gameName;
+    private readonly string _gameName;
 
-    private Action<int> SetRotateAB;
+    private readonly Action<int> SetRotateAB;
 
     public Config() { }
 
