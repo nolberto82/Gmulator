@@ -1,11 +1,8 @@
-﻿using Gmulator.Core.Nes;
-using Gmulator.Interfaces;
-using System.Runtime.CompilerServices;
-using static Gmulator.Core.Snes.SnesCpu;
+﻿using Gmulator.Interfaces;
 
 namespace Gmulator.Core.Snes.Sa1;
 
-public unsafe partial class SnesSa1(Snes snes) : SnesCpu, IConsole
+public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
 {
     public Snes Snes { get; } = snes;
     public SnesSa1Mmu Mmu = new();

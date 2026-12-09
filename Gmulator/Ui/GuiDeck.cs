@@ -59,21 +59,22 @@ internal class GuiDeck : Gui
     public override void Run()
     {
         while (!Raylib.WindowShouldClose())
-        {   
-            Input.UpdateGuiInput(Emulator, this);
-            Emulator?.Input();
-
-            RunFrame();
-            Emulator?.Render(MenuHeight);
-
+        {
             Raylib.BeginDrawing();
             Raylib.ClearBackground(Color.DarkGray);
 
             rlImGui.Begin();
 
+            RunFrame();
+
+            Emulator?.Render(MenuHeight);
+            Emulator?.Input();
+
+            Input.UpdateGuiInput(Emulator, this);
+
             ImGui.PushFont(DebugFont[0]);
 
-            Update(true);
+            Update(false);
             Draw();
 
             ImGui.PopFont();

@@ -69,7 +69,6 @@ public abstract class Gui
 
     public virtual void RunFrame()
     {
-
         if (Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2))
         {
             int framecount = 0;

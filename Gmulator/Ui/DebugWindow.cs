@@ -15,7 +15,7 @@ namespace Gmulator.Ui
         private int itemindex;
         private string BpAddr = "";
         private string GotoAddr = "";
-        private string BPCondition = "";
+        private string _bpCondition = "";
         public string GameName { get; set; } = "";
         public int StepOverAddr = -1;
         public bool IsScreenWindow { get; private set; } = true;
@@ -430,7 +430,7 @@ namespace Gmulator.Ui
                             if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
                             {
                                 BpAddr = $"{bp.Addr:X6}";
-                                BPCondition = bp.Condition > -1 ? $"{bp.Condition:X2}" : "";
+                                _bpCondition = bp.Condition > -1 ? $"{bp.Condition:X2}" : "";
                                 BreakTypes[0] = (bp.Type & Access.Exec) > 0;
                                 BreakTypes[1] = (bp.Type & Access.Write) > 0;
                                 BreakTypes[2] = (bp.Type & Access.Read) > 0;
@@ -479,12 +479,15 @@ namespace Gmulator.Ui
             ImGui.InputText($"##bpinput2", ref BpAddr, 6, HexInputFlags);
             OpenCopyContext("Address", ref BpAddr);
             ImGui.Text("Condition:"); ImGui.SameLine();
-            ImGui.InputText($"##bpinput4", ref BPCondition, 6, HexInputFlags);
-            OpenCopyContext("Condition", ref BPCondition);
+            ImGui.InputText($"##bpinput4", ref _bpCondition, 6, HexInputFlags);
+            OpenCopyContext("Condition", ref _bpCondition);
             ImGui.PopItemWidth();
 
-            int.TryParse(BPCondition, System.Globalization.NumberStyles.HexNumber, null, out var condition);
-            //var condition = BPCondition != "" && BPCondition != "-1" ? Convert.ToInt32(BPCondition, 16) : -1;
+            int condition = -1;
+            if (!string.IsNullOrEmpty(_bpCondition))
+            {
+                int.TryParse(_bpCondition, System.Globalization.NumberStyles.HexNumber, null, out condition);
+            }
 
             ImGui.Checkbox("Exec", ref BreakTypes[0]); ImGui.SameLine();
             ImGui.Checkbox("Write", ref BreakTypes[1]); ImGui.SameLine();
@@ -493,12 +496,17 @@ namespace Gmulator.Ui
             ImGui.Separator();
             if (ImGui.Button("Ok", new(99, 0)))
             {
-                BpType types = BreakTypes[0] ? MemRegions[itemindex].Type & Access.Exec : 0;
-                types += BreakTypes[1] ? (int)(MemRegions[itemindex].Type & Access.Write) : 0;
-                types += BreakTypes[2] ? (int)(MemRegions[itemindex].Type & Access.Read) : 0;
-                string access = BreakTypes[0] ? "X" : ".";
-                access += BreakTypes[1] ? "W" : ".";
-                access += BreakTypes[2] ? "R" : ".";
+                var region = MemRegions[itemindex];
+                BpType types = 0;
+                if (BreakTypes[0])
+                    types |= MemRegions[itemindex].Type & Access.Exec;
+                if (BreakTypes[1])
+                    types |= MemRegions[itemindex].Type & Access.Write;
+                if (BreakTypes[2])
+                    types |= MemRegions[itemindex].Type & Access.Read;
+
+                string access = $"{(BreakTypes[0] ? "X" : ".")}{(BreakTypes[1] ? "W" : ".")}{(BreakTypes[2] ? "R" : ".")}";
+
                 IsSpc = itemindex == 5;
                 if (!edit)
                     AddBreakpoint(BpAddr.ToInt(), MemRegions[itemindex].Type, MemRegions[itemindex].RamType, SelectedCpu, itemindex, access, condition, BreakTypes[1]);
@@ -517,7 +525,7 @@ namespace Gmulator.Ui
 
         }
 
-        public void DrawIORegisters(List<RegisterInfo> ioregisters)
+        public static void DrawIORegisters(List<RegisterInfo> ioregisters)
         {
             ImGui.BeginChild("##regswindow");
             ImGui.BeginTable("##ioregs", 3, ImGuiTableFlags.RowBg);

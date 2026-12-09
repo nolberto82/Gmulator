@@ -113,24 +113,20 @@ public sealed class Snes : Emulator, IConsole
                 ApplyRawCheats();
 
             if (render)
-            {
                 UpdateTexture(Screen.Texture, Ppu.ScreenBuffer);
 
-                float[] dspSamples = Dsp.GetSamples();
-                int totalSamples = AudioSamples.Count + dspSamples.Length;
-                if (totalSamples >= SnesMaxSamples)
-                {
-                    float[] outputSamples = new float[totalSamples];
-                    AudioSamples.CopyTo(outputSamples, 0);
-                    Array.Copy(dspSamples, 0, outputSamples, AudioSamples.Count, dspSamples.Length);
-                    Audio.Update(outputSamples);
-                    AudioSamples.Clear();
-                }
-                else
-                    AudioSamples.AddRange(dspSamples);
+            float[] dspSamples = Dsp.GetSamples();
+            int totalSamples = AudioSamples.Count + dspSamples.Length;
+            if (totalSamples >= SnesMaxSamples)
+            {
+                float[] outputSamples = new float[totalSamples];
+                AudioSamples.CopyTo(outputSamples, 0);
+                Array.Copy(dspSamples, 0, outputSamples, AudioSamples.Count, dspSamples.Length);
+                Audio.Update(outputSamples);
+                AudioSamples.Clear();
             }
             else
-                AudioSamples.Clear();
+                AudioSamples.AddRange(dspSamples);
         }
     }
 
