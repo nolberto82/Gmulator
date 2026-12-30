@@ -19,19 +19,19 @@ public class NesJoypad()
         [0x04] = BtnUp, [0x05] = BtnDown, [0x06] = BtnLeft, [0x07] = BtnRight,
     };
 
-    public void Write(int addr = 0, int value = 0)
+    public void Write(byte value)
     {
         if ((value & 1) > 0)
             Strobe = true;
     }
 
-    public int Read(int addr = 0)
+    public byte Read()
     {
-        byte v = 0x40;
+        byte value = 0x40;
         if (ButtonId >= 0 && Strobe)
         {
             if (_buttons[ButtonId & 7])
-                v |= 0x01;
+                value |= 0x01;
 
             if (++ButtonId > 7)
             {
@@ -39,7 +39,7 @@ public class NesJoypad()
                 ButtonId = 0;
             }
         }
-        return v;
+        return value;
     }
 
     public void Update(bool screenfocus, uint frame)

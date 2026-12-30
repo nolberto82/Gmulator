@@ -2,10 +2,13 @@
 {
     public partial class GbcPpu
     {
-        public int Read(int a) => a switch
+        public int Read(int addr) => addr switch
         {
+            0xff00 => Gbc.Joypad.Read00(),
             0xff01 => _sb,
             0xff02 => _sc | 0x7c,
+            >= 0xff04 and <= 0xff07 => Gbc.Timer.Read(addr),
+            0xff0f => Gbc.Cpu.Read0F(),
             0xff40 => _lcdc,
             0xff41 => _stat,
             0xff42 => _scy,
@@ -30,6 +33,7 @@
             0xff6a => _obpi,
             0xff6b => Read6b(),
             0xff70 => Mmu.WramBank,
+            0xffff => Gbc.Cpu.ReadFF(),
             _ => 0xff,
         };
 
@@ -37,8 +41,11 @@
         {
             switch (addr)
             {
+                case 0xff00: Gbc.Joypad.Write00(value); break;
                 case 0xff01: _sb = value; break;
                 case 0xff02: _sc = value; break;
+                case < 0xff08: Gbc.Timer.Write(addr, value); break;
+                case 0xff0f: Gbc.Cpu.Write0F(value); break;
                 case 0xff40: _lcdc = value; break;
                 case 0xff41:
                     _stat = (byte)(value & 0x78 | _stat & 7 | 0x80);
@@ -103,11 +110,12 @@
                     _obpi += (byte)((_obpi & 0x80) != 0 ? 1 : 0);
                     break;
                 case 0xff70:
-                {
                     if (Mmu.Mapper.CGB)
                         Mmu.WramBank = (byte)(value == 0 ? 1 : value & 7);
                     break;
-                }
+                case 0xffff:
+                    Gbc.Cpu.WriteFF(value);
+                    break;
             }
         }
 

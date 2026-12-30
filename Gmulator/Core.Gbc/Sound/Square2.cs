@@ -12,7 +12,7 @@ public class Square2 : BaseChannel, ISaveState
 
     public Square2(Gbc gbc)
     {
-        gbc.CpuMap.Set(0x00, 0x01, 0xff16, 0xff19, Read, Write, RamType.Register, 1);
+        
     }
 
     public int Read(int addr) => addr switch

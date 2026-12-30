@@ -5,13 +5,6 @@ namespace Gmulator.Shared;
 
 public static class Constants
 {
-    public const int Ar = 0;
-    public const int Xr = 1;
-    public const int Yr = 2;
-    public const int Dr = 3;
-    public const int PSr = 4;
-    public const int DBr = 5;
-    public const int PCr = 6;
 
     public const int FC = 0x10;
     public const int FH = 0x20;
@@ -65,7 +58,7 @@ public static class Constants
     public const int NesWidth = 256;
     public const int NesHeight = 240;
     public const int SnesWidth = 256;
-    public const int SnesHeight = 224;
+    public const int SnesHeight = 240;
     public const int SmsWidth = 256;
     public const int SmsHeight = 192;
 
@@ -73,7 +66,8 @@ public static class Constants
     public const int NesAudioFreq = 44100;
     public const int SnesAudioFreq = 44100;
 
-    public const int SnesMaxSamples = 4096;
+    public const int NesMaxSamples = 1024 * 2;
+    public const int SnesMaxSamples = 735 * 2;
 
     public const int GameGenie = 0;
     public const int ProAction = 1;

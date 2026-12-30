@@ -1,5 +1,7 @@
 ﻿using Gmulator.Core.Nes.Mappers;
 using Gmulator.Interfaces;
+using System.Runtime.InteropServices;
+using static Gmulator.Shared.MemoryMap;
 
 namespace Gmulator.Core.Nes;
 
@@ -23,6 +25,8 @@ public class Nes : Emulator, IConsole
     public Debugger Debugger { get; set; }
     public DebugState DbgState { get; set; }
 
+    private readonly List<float> AudioSamples = [];
+
     public Nes()
     {
         Console = this;
@@ -44,61 +48,101 @@ public class Nes : Emulator, IConsole
 
         Mmu.Init(this);
 
-        CpuMap.Set(0x00, 0x00, 0x0000, 0x1fff, Mmu.ReadWram, Mmu.WriteWram, RamType.Wram, 1);
-        CpuMap.Set(0x00, 0x00, 0x2000, 0x2fff, Ppu.ReadRegister, Ppu.WriteRegister, RamType.Register, 1);
-        CpuMap.Set(0x00, 0x00, 0x4015, 0x4015, Apu.Read, Apu.Write, RamType.Register, 1);
-        CpuMap.Set(0x00, 0x00, 0x4014, 0x4014, a => 0, Ppu.Write4014, RamType.Register, 1);
-        CpuMap.Set(0x00, 0x00, 0x4016, 0x4016, Joypad1.Read, Joypad1.Write, RamType.Register, 1);
-        CpuMap.Set(0x00, 0x00, 0x4017, 0x4017, Joypad2.Read, Apu.Write, RamType.Register, 1);
+        CpuMap.Set(0x00, 0x00, 0x0000, 0x1fff, RamType.Wram, Kind.Wram, 1);
+        CpuMap.Set(0x00, 0x00, 0x2000, 0x2fff, RamType.Register, Kind.PpuReg, 1);
+        CpuMap.Set(0x00, 0x00, 0x4000, 0x4017, RamType.Register, Kind.IoReg, 1);
     }
 
     public override void RunFrame(bool opened, bool render)
     {
         if (Mapper != null && (DbgState == DebugState.Running || DbgState == DebugState.StepMain) && !opened)
         {
+            NesCpu cpu = Cpu;
+            NesPpu ppu = Ppu;
+            ppu.SkipRender = !render;
+            Apu.SkipAudio = FastForward && !render;
+            bool hasLuaExec = Lua != null && Lua.HasExecHooks;
+
             var cyclesframe = Header.Region == 0 ? NesNtscCycles : NesPalCycles;
-            while (Ppu.Cycles < cyclesframe)
+
+            if (!Debug)
             {
-                ushort pc = (ushort)Cpu.PC;
-
-                if (Debug)
+                while (ppu.Cycles < cyclesframe)
                 {
-                    if (DbgState == DebugState.StepMain)
-                    {
-                        Cpu.Step();
-                        DbgState = DebugState.Break;
-                        return;
-                    }
-
-                    if (Cpu.StepOverAddr == Cpu.PC)
-                    {
-                        DbgState = DebugState.Break;
-                        Cpu.StepOverAddr = -1;
-                        return;
-                    }
-
-                    if (Logger.Logging)
-                        Logger.Log();
-
-                    if (Breakpoints.Count > 0 && DbgState == DebugState.Running)
-                    {
-                        if (!Run && Debugger.Execute(pc, CpuType.Nes))
-                            DbgState = DebugState.Break;
-                    }
+                    ushort pc = (ushort)cpu.PC;
+                    cpu.Step();
+                    if (hasLuaExec)
+                        RunLua(pc);
                 }
-
-                if (DbgState == DebugState.Break)
-                    return;
-
-                Cpu.Step();
-                Lua?.OnExec(pc);
-                Run = false;
             }
+            else
+            {
+                while (ppu.Cycles < cyclesframe)
+                {
+                    ushort pc = (ushort)cpu.PC;
+                    if (Debug)
+                    {
+                        if (DbgState == DebugState.StepMain)
+                        {
+                            cpu.Step();
+                            DbgState = DebugState.Break;
+                            return;
+                        }
+
+                        if (cpu.StepOverAddr == cpu.PC)
+                        {
+                            DbgState = DebugState.Break;
+                            cpu.StepOverAddr = -1;
+                            return;
+                        }
+
+                        if (Logger.Logging)
+                            Logger.Log();
+
+                        if (Breakpoints.Count > 0 && DbgState == DebugState.Running)
+                        {
+                            if (!Run)
+                                Debugger.Execute(pc, CpuType.Nes);
+                        }
+                    }
+
+                    if (DbgState == DebugState.Break)
+                        return;
+
+                    cpu.Step();
+                    if (hasLuaExec)
+                        RunLua(pc);
+                    Run = false;
+                }
+            }
+
             Ppu.Cycles -= cyclesframe;
+
+            if (render)
+            {
+                ReadOnlySpan<float> dspSamples = Apu.GetSamples();
+                AudioSamples.AddRange(dspSamples);
+
+                while (AudioSamples.Count >= NesMaxSamples)
+                {
+                    Span<float> span = CollectionsMarshal.AsSpan(AudioSamples);
+                    Audio.Update(span[..NesMaxSamples]);
+                    AudioSamples.RemoveRange(0, NesMaxSamples);
+                }
+            }
+            else
+            {
+                Apu.ClearSamples();
+            }
 
             if (Cheats.Count != 0)
                 Mmu.ApplyParCheats();
         }
+    }
+
+    public void RunLua(int pc)
+    {
+        Lua?.OnExec(pc);
     }
 
     public override void RotateAB(int rotate)
@@ -120,8 +164,8 @@ public class Nes : Emulator, IConsole
 
         if (Mapper != null)
         {
-            CpuMap.Set(0x00, 0x00, 0x6000, 0x7fff, Mapper.ReadSram, Mapper.WriteSram, RamType.Sram, 1);
-            CpuMap.Set(0x00, 0x00, 0x8000, 0xffff, Mapper.ReadPrg, Mapper.Write, RamType.Rom, 1);
+            CpuMap.Set(0x00, 0x00, 0x6000, 0x7fff, RamType.Sram, Kind.Sram, 1);
+            CpuMap.Set(0x00, 0x00, 0x8000, 0xffff, RamType.Rom, Kind.Rom, 1);
 
             GameName = Mapper.Name;
             LastName = GameName;
@@ -194,5 +238,8 @@ public class Nes : Emulator, IConsole
 
     public override void LoadBreakpoints(string name) => base.LoadBreakpoints(name);
 
-    public override void Close() => SaveBreakpoints(Mapper?.Name);
+    public override void Close()
+    {
+        SaveBreakpoints(Mapper?.Name);
+    }
 }

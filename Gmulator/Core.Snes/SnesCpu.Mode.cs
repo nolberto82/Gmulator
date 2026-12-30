@@ -1,24 +1,45 @@
-﻿namespace Gmulator.Core.Snes;
+﻿using System.Runtime.CompilerServices;
 
-public unsafe partial class SnesCpu
+namespace Gmulator.Core.Snes;
+
+public partial class SnesCpu
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private byte ReadByte() => Read((_pbr << 16) | _pc++);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ushort ReadWord() => (ushort)(ReadByte() | ReadByte() << 8);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ReadLong() => ReadByte() | ReadByte() << 8 | ReadByte() << 16;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ReadDpWord(int addr)
+    {
+        if (_emulationMode && (_dpr & 0xff) == 0)
+        {
+            int d = _dpr & 0xff00;
+            int lo = Read(d | (addr & 0xff));
+            int hi = Read(d | ((addr + 1) & 0xff));
+            return lo | hi << 8;
+        }
+        else
+        {
+            int d = (addr + _dpr) & 0xffff;
+            int lo = Read(d);
+            int hi = Read((d + 1) & 0xffff);
+            return lo | hi << 8;
+        }
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int GetAddressMode(int mode)
     {
         switch (mode)
         {
             case Absolute:
-            {
-                var a = ReadWord();
-                return _dbr << 16 | a;
-            }
+                return (_dbr << 16) | ReadWord();
+
             case AbsoluteIndexedIndirect:
-            {
                 return Pbr16 | ReadWord() + _rx & 0xffff;
-            }
+
             case AbsoluteIndexedX:
             {
                 var a = ReadWord() & 0xffff;
@@ -30,19 +51,16 @@ public unsafe partial class SnesCpu
             {
                 Idle();
                 var a = ReadWord() & 0xffff;
-                if ((a + _rx & 0xff00) != (a & 0xff00)) Idle();
+                if ((a + _ry & 0xff00) != (a & 0xff00)) Idle();
                 if (!XMem) Idle();
                 return (_dbr << 16) + a + _ry;
             }
             case AbsoluteIndirect:
-            {
-                return ReadWord();
-            }
             case AbsoluteIndirectLong:
-            {
-                var a = ReadByte() | ReadByte() << 8;
-                return a;
-            }
+            case StackPCRelativeLong:
+            case StackAbsolute:
+                return ReadWord();
+
             case AbsoluteLong:
             {
                 return ReadLong();
@@ -92,34 +110,39 @@ public unsafe partial class SnesCpu
             }
             case DPIndirect:
             {
-                var b = ReadByte() & 0xffff;
+                var b = ReadByte();
                 if ((_dpr & 0xff) != 0) Idle();
-                var a = _dbr << 16 | ReadWord(b + _dpr);
+                var a = _dbr << 16 | ReadDpWord(b);
                 return a;
             }
             case DPIndirectIndexedY:
             {
-                var b = ReadByte() & 0xffff;
-                if ((_dpr & 0xff) != 0) Idle();
-                Idle();
-                int a = (_dbr << 16) | ReadWord(b + _dpr) + _ry;
-                return a;
+                var b = ReadByte();
+                if ((_dpr & 0xff) != 0)
+                    Idle();
+                int a = (_dbr << 16) | ReadDpWord(b);
+                int c = (a + _ry) & 0xffffff;
+                if (!XMem && (a & 0xff00) != (c & 0xff00))
+                    Idle();
+                return c;
             }
             case DPIndirectLong:
             {
                 int a = ReadLong((ReadByte() + _dpr) & 0xffff);
+                if ((_dpr & 0xff) != 0)
+                    Idle();
                 return a;
             }
             case DPIndirectLongIndexedY:
             {
                 int b = ReadByte() & 0xffff;
                 if ((_dpr & 0xff) != 0) Idle();
-                return ReadLong(b + _dpr) + _ry;
+                return ReadLong((b + _dpr) & 0xffff) + _ry & 0xffffff;
             }
             case DirectPage:
             {
                 int a = ReadByte();
-                return (a + _dpr) & 0xffff;
+                return _dpr == 0 ? a : (a + _dpr) & 0xffff;
             }
             case Immediate:
             {
@@ -130,7 +153,7 @@ public unsafe partial class SnesCpu
             case ImmediateIndex:
             {
                 if (!XMem)
-                    return (ReadByte() | ReadByte() << 8) & 0xffff;
+                    return ReadWord() & 0xffff;
                 else
                     return ReadByte();
             }
@@ -152,12 +175,8 @@ public unsafe partial class SnesCpu
                 return Pbr16 | _pc + a + 2 & 0xffff;
             }
             case SRIndirectIndexedY:
-            {
                 Idle(); Idle();
-                return _dbr << 16 | ReadWord((ReadByte() + _dpr + _sp) & 0xffff) + _ry;
-            }
-            case StackAbsolute:
-                return ReadByte() | ReadByte() << 8;
+                return _dbr << 16 | ReadWord((ReadByte() + _sp) & 0xffff) + _ry;
 
             case StackDPIndirect:
             {
@@ -165,7 +184,6 @@ public unsafe partial class SnesCpu
                 return (a + _dpr) & 0xffff;
             }
             case StackInterrupt: return 0;
-            case StackPCRelativeLong: return ReadByte() | ReadByte() << 8;
             case StackRelative:
             {
                 if ((_dpr & 0xff) != 0) Idle();

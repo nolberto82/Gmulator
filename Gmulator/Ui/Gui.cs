@@ -28,12 +28,11 @@ public abstract class Gui
     public LuaManager LuaApi { get; private set; }
     private Audio Audio { get; set; }
     private Cheat Cheat { get; set; }
-    public Dictionary<(int, int), Cheat> Cheats => Emulator?.Cheats;
+    public Dictionary<int, Cheat> Cheats => Emulator?.Cheats;
     public float MenuHeight { get; set; }
     public RenderTexture2D Screen { get; private set; }
     public ImFontPtr[] DebugFont { get; private set; }
     public Font GuiFont { get; private set; }
-    public Stopwatch Stopwatch { get; private set; }
     public bool IsUnthrottled { get; set; }
 
     public const int MenuFontSize = 28;
@@ -63,30 +62,110 @@ public abstract class Gui
     public int CheatTabIndex { get => _cheatTabIndex; set => _cheatTabIndex = value; }
     public string WorkingDirectory { get; set; }
     public string[] FileExtensions { get; set; }
+    private static readonly long TargetTimeTicks = Stopwatch.Frequency / 60;
+    private long _lastTickTimeStamp;
+    private int _frameCount;
+    private long _fpsLastTimeStamp = Stopwatch.GetTimestamp();
+    private int _textLen;
+    private string _fpsText;
+
+    public double Fps { get; private set; }
+    private static readonly long SleepThreshold = Stopwatch.Frequency / 500;
+
+    public long lastPresentTicks = Stopwatch.GetTimestamp();
+    public long presentInterval = Stopwatch.Frequency / 60;
+    private Font _defaultFont;
 
     public virtual void Run()
     { }
 
-    public virtual void RunFrame()
+    public virtual void RunFrame(bool present = false)
     {
-        if (Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2))
-        {
-            int framecount = 0;
-            long max = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.012);
-            int frames = (int)(Emulator?.Config.FrameSkip - 1);
+        if (Emulator == null)
+            return;
 
-            while (framecount < frames && Stopwatch.GetTimestamp() < max)
+        if (Opened == false)
+        {
+            bool fastForwardButton = Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2) ||
+                Raylib.IsKeyDown(KeyboardKey.Tab);
+
+            if (Emulator.Console?.DbgState == DebugState.Paused)
+                Emulator.Console.DbgState = DebugState.Running;
+
+            if (fastForwardButton && !Emulator.FastForward)
             {
-                Emulator?.RunFrame(Opened, false);
-                framecount++;
+                Emulator.FastForward = true;
+                Raylib.SetTargetFPS(0);
+                Raylib.ClearWindowState(ConfigFlags.VSyncHint);
+                _lastTickTimeStamp = Stopwatch.GetTimestamp();
+            }
+            else if (!fastForwardButton && Emulator.FastForward)
+            {
+                Emulator.FastForward = false;
+                Raylib.SetTargetFPS(60);
+                Raylib.SetWindowState(ConfigFlags.VSyncHint);
             }
 
-            Emulator?.RunFrame(Opened, true);
-            framecount++;
-        }
-        else
-        {
-            Emulator?.RunFrame(Opened, true);
+            if (fastForwardButton)
+            {
+                int framesToSkip = Math.Max(1, Emulator.Config.FrameSkip - 1);
+                long max = Stopwatch.GetTimestamp() + TargetTimeTicks;
+                int count = 0;
+
+                while (count < framesToSkip)
+                {
+                    if ((count & 3) == 0 && Stopwatch.GetTimestamp() >= max)
+                        break;
+
+                    Emulator.RunFrame(Opened, false);
+                    count++;
+                }
+
+                Emulator.RunFrame(Opened, present);
+                _frameCount += count + 1;
+
+                long targetEnd = _lastTickTimeStamp + TargetTimeTicks;
+                long nowTicks;
+                while ((nowTicks = Stopwatch.GetTimestamp()) < targetEnd)
+                {
+                    long remainingTicks = targetEnd - nowTicks;
+                    if (remainingTicks > SleepThreshold)
+                        Thread.Sleep(1);
+                    else
+                        Thread.SpinWait(20);
+                }
+
+                _lastTickTimeStamp = Stopwatch.GetTimestamp();
+            }
+            else
+            {
+                Emulator.RunFrame(Opened, true);
+                _frameCount++;
+            }
+
+            // get fps
+            long now = Stopwatch.GetTimestamp();
+            double elapsed = (double)(now - _fpsLastTimeStamp) / Stopwatch.Frequency;
+            if (elapsed >= 0.5)
+            {
+                Fps = _frameCount / elapsed;
+                _frameCount = 0;
+                _fpsLastTimeStamp = now;
+                _fpsText = Emulator.FastForward
+                    ? $"{Fps:F0} ({Fps / 60.0988:F1}x)"
+                    : $"{Fps:F0}";
+                _textLen = Raylib.MeasureText(_fpsText, 20);
+            }
+
+            if (present)
+            {
+                if (_defaultFont.BaseSize == 0)
+                    _defaultFont = Raylib.GetFontDefault();
+
+                int width = Raylib.GetScreenWidth();
+
+                Raylib.DrawTextEx(_defaultFont, _fpsText, new(width - _textLen, (int)(5 + MenuHeight)), 20, 1, Color.Green);
+            }
         }
     }
 
@@ -184,7 +263,7 @@ public abstract class Gui
         Audio = new();
 
 #if DEBUG || RELEASE
-        Raylib.SetWindowSize(1180, 980);
+        Raylib.SetWindowSize(1280, 980);
         Raylib.SetWindowPosition(10, 30);
         Raylib.ClearWindowState(ConfigFlags.VSyncHint);
 #if RELEASE
@@ -231,14 +310,7 @@ public abstract class Gui
 
         Cheat = new();
 
-        Options =
-        [
-            new("Frameskip", [Emulator.Config.FrameSkip, 1, 1, 99], null, false, ChangeOption, null),
-            new("Volume", [Emulator.Config.Volume, 1, 0, 100], null, false, ChangeOption, null),
-            new("Rotate AB Buttons", [Emulator.Config.RotateAB, 1, 0, 1], ["OFF", "ON"], true, ChangeOption, null),
-        ];
-
-        Stopwatch = Stopwatch.StartNew();
+        InitOptions();
     }
 
     public void Open(Config config)
@@ -256,9 +328,14 @@ public abstract class Gui
         Opened = true;
         OpenDialog = true;
 
+        InitOptions();
+    }
+
+    private void InitOptions()
+    {
         Options =
         [
-            new("Frameskip", [Emulator.Config.FrameSkip, 1, 1, 99], null, false, ChangeOption, null),
+            new("Frameskip", [Emulator.Config.FrameSkip, 1, 0, 99], null, false, ChangeOption, null),
             new("Volume", [Emulator.Config.Volume, 1, 0, 100], null, false, ChangeOption, null),
             new("Rotate AB Buttons", [Emulator.Config.RotateAB, 1, 0, 1], ["OFF", "ON"], true, ChangeOption, null),
         ];
@@ -301,7 +378,7 @@ public abstract class Gui
                 {
                     Emulator = new Nes();
                     Emulator.Init(NesWidth, NesHeight, MenuHeight, DebugFont, GuiFont, NesConsole);
-                    Audio.Init(NesAudioFreq, 4096, 32);
+                    Audio.Init(NesAudioFreq, 1024, 32);
                     break;
                 }
                 case ".sfc" or ".smc":
@@ -510,10 +587,12 @@ public abstract class Gui
 
     public void LoadCheats(string filename)
     {
+        if (_gameName == null)
+            return;
+
         CheatDialog = false;
         Emulator.LoadCheats(filename, true);
-        if (!File.Exists($"{CheatDirectory}/{Path.GetFileNameWithoutExtension(_gameName)}.cht"))
-            Emulator.SaveCheats($"{CheatDirectory}/{Path.GetFileNameWithoutExtension(_gameName)}.cht");
+        Emulator.SaveCheats($"{CheatDirectory}/{Path.GetFileNameWithoutExtension(_gameName)}.cht");
     }
 
     public void ToggleCheat(List<Cheat> cht)
@@ -526,8 +605,9 @@ public abstract class Gui
 
     public void ToggleAllCheats()
     {
+        bool state = Emulator.Cheats.Values.Any(c => !c.Enabled);
         foreach (var c in Emulator.Cheats.Values)
-            c.Enabled = !c.Enabled;
+            c.Enabled = state;
         Emulator.SaveCheats(CurrentName);
     }
 

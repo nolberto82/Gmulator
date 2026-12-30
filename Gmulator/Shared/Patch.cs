@@ -34,12 +34,6 @@ public class Patch
         var target = new byte[Decode(br)];
         var metadatasize = Decode(br);
         string metadata = Encoding.Default.GetString(br.ReadBytes((int)metadatasize));
-        //if (metadatasize > 0)
-        //var pos = br.BaseStream.Position;
-        //var srccrc = br.ReadUInt32();
-        //var tarcrc = br.ReadUInt32();
-        //var patcrc = br.ReadUInt32();
-        //br.BaseStream.Position = pos;
 
         while (br.BaseStream.Position < br.BaseStream.Length - 12)
         {

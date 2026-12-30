@@ -1,11 +1,16 @@
 ﻿using Gmulator.Interfaces;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using static Gmulator.Interfaces.IMmu;
+using static Gmulator.Shared.MemoryMap;
+using Debugger = Gmulator.Shared.Debugger;
 
 namespace Gmulator.Core.Snes.Sa1;
 
-public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
+public sealed partial class SnesSa1(Snes snes) : SnesCpu, ICpu
 {
     public Snes Snes { get; } = snes;
-    public SnesSa1Mmu Mmu = new();
+    public SnesSa1Mmu Mmu = new(snes);
 
     #region State
     private int _resetVector;
@@ -24,7 +29,6 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     private bool _irqEnabled;
     private bool _irqRequest;
     public bool _sa1IrqRequest;
-    public bool _sa1Wait;
     public bool _sa1Reset;
     public bool _sa1NmiRequest;
     private bool _charDmaActive;
@@ -57,9 +61,8 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     public int GetSa1IrqVector() => _irqVector;
     public int GetSa1NmiVector() => _nmiVector;
 
-    ICpu IConsole.Cpu => this;
+    ICpu Cpu => this;
     public IPpu Ppu => Snes.Ppu;
-    IMmu IConsole.Mmu => null;
     public DebugState DbgState { get; set; }
     public bool Run { get; set; }
     public Debugger Debugger { get; set; }
@@ -71,84 +74,169 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     public List<Breakpoint> Breakpoints { get; set; }
     public string GameName => Snes.GameName;
 
-    public IApu Apu => throw new NotImplementedException();
+    private int _lastLoopPc = -1;
+    private bool _wroteSinceBranch;
+
+    private byte[] _rom;
 
     private void SetMemoryMap()
     {
         var Mapper = Snes.Mapper;
-        var Ppu = Snes.Ppu;
         var CpuMap = Snes.CpuMap;
 
-        Sa1Map.Iram(0x00, 0x3f, 0x0000, 0x07ff, Mmu.ReadIram, Mmu.WriteIram);
-        Sa1Map.Iram(0x80, 0xbf, 0x0000, 0x07ff, Mmu.ReadIram, Mmu.WriteIram);
-        Sa1Map.Iram(0x00, 0x3f, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
-        Sa1Map.Iram(0x80, 0xbf, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
+        Sa1Map.Iram(0x00, 0x3f, 0x0000, 0x07ff);
+        Sa1Map.Iram(0x80, 0xbf, 0x0000, 0x07ff);
+        Sa1Map.Iram(0x00, 0x3f, 0x3000, 0x37ff);
+        Sa1Map.Iram(0x80, 0xbf, 0x3000, 0x37ff);
 
-        Sa1Map.Register(0x00, 0x3f, 0x2000, 0x2fff, ReadRegister, WriteSa1Register);
-        Sa1Map.Register(0x80, 0xbf, 0x2000, 0x2fff, ReadRegister, WriteSa1Register);
+        Sa1Map.Register(0x00, 0x3f, 0x2000, 0x2fff, Kind.Sa1Reg);
+        Sa1Map.Register(0x80, 0xbf, 0x2000, 0x2fff, Kind.Sa1Reg);
+        CpuMap.Register(0x00, 0x3f, 0x2000, 0x2fff, Kind.Sa1Reg);
+        CpuMap.Register(0x80, 0xbf, 0x2000, 0x2fff, Kind.Sa1Reg);
 
-        Sa1Map.Sram(0x40, 0x4f, 0x0000, 0xffff, Mapper.ReadSram, Mapper.WriteSram);
-        CpuMap.Sram(0x40, 0x4f, 0x0000, 0xffff, Mapper.ReadSram, Mapper.WriteSram);
+        Sa1Map.Sram(0x40, 0x4f, 0x0000, 0xffff);
+        CpuMap.Sram(0x40, 0x4f, 0x0000, 0xffff);
 
-        CpuMap.Register(0x00, 0x3f, 0x2000, 0x2fff, Ppu.Read, Ppu.Write);
-        CpuMap.Register(0x80, 0xbf, 0x2000, 0x2fff, Ppu.Read, Ppu.Write);
-        CpuMap.Register(0x80, 0xbf, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
-        CpuMap.Register(0x00, 0x3f, 0x3000, 0x37ff, Mmu.ReadIram, Mmu.WriteIram);
+        CpuMap.Iram(0x00, 0x3f, 0x3000, 0x37ff);
+        CpuMap.Iram(0x80, 0xbf, 0x3000, 0x37ff);
 
         UpdateMmcBanks();
         UpdateRamBanks();
+
+        _rom = Mapper.Rom;
+        Mmu.SetMemoryMap(Sa1Map, _mmcBanks);
     }
 
-    public void Step(ulong cycles)
+    internal void StepSingle()
     {
-        ulong syncto = cycles / 2;
+        if (_sa1Wait || _sa1Reset)
+        {
+            Cycles++;
+            return;
+        }
+
+        if (_sa1NmiRequest && _sa1NmiEnabled)
+        {
+            _sa1NmiRequest = false;
+            Nmi();
+            return;
+        }
+
+        if (!I & _sa1IrqRequest && _sa1IrqEnabled)
+        {
+            Irq();
+            return;
+        }
+
+        ExecuteOpcode();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void Step(ulong mastercycles)
+    {
+        ulong syncto = mastercycles >> 1;
+
+        if (_sa1Wait || _sa1Reset)
+        {
+            Cycles = syncto;
+            return;
+        }
+
+#if !DECKRELEASE && !DECKRELEASEAOT
+        if (Snes.Debug && Snes.Breakpoints.Count > 0 || Snes.Logger.LogSa1)
+        {
+            StepDebug(syncto);
+            return;
+        }
+#endif
+
+        _lastLoopPc = -1;
         while (Cycles < syncto)
         {
-            if (_sa1Wait || _sa1Reset)
-                Cycles++;
-            else
-            {
-                if (Snes.Debug && Snes.Breakpoints.Count > 0)
+                int prevPC = PBPC;
+                ExecuteOpcode();
+                int curPC = PBPC;
+
+                if (curPC == _lastLoopPc && !_wroteSinceBranch)
                 {
-                    if (Run && Snes.Debugger.Execute(PBPC, CpuType.Sa1))
+                    Cycles = syncto;
+                    return;
+                }
+
+                if (curPC < prevPC)
+                {
+                    _lastLoopPc = curPC;
+                    _wroteSinceBranch = false;
+                }
+            }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private unsafe void ExecuteOpcode()
+    {
+        byte op = ReadOpcode();
+        ref readonly OpcodeEntry entry = ref ExecLut[op];
+        int addr = entry.HasMemAddr ? GetAddressMode(entry.Mode) : 0;
+        _opcodeTable[op](this, addr, op);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public new byte ReadOpcode()
+    {
+        Cycles++;
+        byte value = Mmu.ReadByte(PBPC);
+        _pc++;
+        return value;
+    }
+
+    public void StepDebug(ulong syncto)
+    {
+        bool isDebug = Snes.Debug && Snes.Breakpoints.Count > 0;
+        bool isLogging = Snes.Logger.LogSa1;
+        if (isDebug || isLogging)
+        {
+            while (Cycles < syncto)
+            {
+                if (!Run)
+                {
+                    Snes.Debugger.Execute(PBPC, CpuType.Sa1);
+
+                    if (Snes.DbgState == DebugState.Break)
                     {
                         DbgState = DebugState.Break;
                         Run = false;
                         return;
                     }
-
-                    Snes.Logger.LogSaOne(Snes.Ppu.HPos);
                 }
 
-                int op = ReadOpcode();
-                int addr = GetAddressMode(Disasm[op].Mode);
-                ExecOp(op, addr);
+                if (isLogging)
+                    Snes.Logger.LogSaOne();
+
+                ExecuteOpcode();
             }
+            return;
         }
     }
 
-    public bool DebugStep()
-    {
-        if (!_sa1Wait && !_sa1Reset)
-        {
-            int op = ReadOpcode();
-            int addr = GetAddressMode(Disasm[op].Mode);
-            ExecOp(op, addr);
-            return true;
-        }
-        return false;
-    }
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override byte Read(int addr)
     {
         Cycles++;
-        return ReadByte(addr);
+        return Mmu.ReadByte(addr);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void Write(int addr, byte v)
     {
+        _wroteSinceBranch = true;
         Cycles++;
-        WriteByte(addr, v);
+        Mmu.WriteByte(addr, v);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public override void Idle()
+    {
+        Cycles++;
     }
 
     public int ReadIram(int addr) => Mmu.ReadIram(addr);
@@ -159,46 +247,24 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
     {
         if (_sa1NmiRequest && _sa1NmiEnabled)
         {
-            //Nmi(NmiVector);
-            //Sa1Interrupt = true;
+            _sa1NmiRequest = false;
+            Nmi();
+            return;
         }
 
-        if (_sa1IrqEnabled && _sa1IrqRequest)
+        if (!I & _sa1IrqRequest && _sa1IrqEnabled)
+        {
             Irq();
+            return;
+        }
 
         if (_irqEnabled && _irqRequest || _snesCharConvIrqFlag && _snesCharConvIrqEnabled)
             Snes.Cpu.SetIrq();
     }
 
-    private byte ReadOpcode()
-    {
-        Cycles++;
-        byte value = ReadByte(PBPC);
-        _pc++;
-        return value;
-    }
-
-    public byte ReadByte(int addr)
-    {
-        addr &= 0xffffff;
-        byte value = (byte)(Sa1Map.Handlers[addr >> 12].Read(addr) & 0xff);
-        if (Snes.Debug)
-            Snes.Debugger.Watchpoint(addr, value, CpuType.Sa1, false);
-        return Snes.ApplyGameGenieCheats(addr, value);
-    }
-
-    public void WriteByte(int addr, byte value)
-    {
-        addr &= 0xffffff;
-        Sa1Map.Handlers[addr >> 12].Write(addr, value);
-        if (Snes.Debug)
-            Snes.Debugger.Watchpoint(addr, value, CpuType.Sa1, true);
-    }
-
     public byte ReadByteDebug(int addr)
     {
-        addr &= 0xffffff;
-        return (byte)Sa1Map.Handlers[addr >> 12].Read(addr);
+        return Mmu.ReadByte(addr);
     }
 
     public int ReadWordDebug(int a) => (ushort)(ReadByteDebug(a) | ReadByteDebug(a + 1) << 8);
@@ -297,48 +363,44 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         for (int i = 0; i < _mmcBanks.Length; i++)
             _mmcBanks[i] = i;
         SetSa1(Snes);
+        Snes.RefreshCheatPages();
     }
+
+    private readonly bool _sa1Wait;
 
     public void UpdateMmcBanks()
     {
-        var Mapper = Snes.Mapper;
         var cpuMap = Snes.CpuMap;
 
         for (int i = 0; i < 2; i++)
         {
             var map = i == 0 ? cpuMap : Sa1Map;
-            map.Set(0x00, 0x1f, 0x8000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[0] & 0x80) != 0 ? (_mmcBanks[0] & 7) << 20 : 0x000000);
-            map.Set(0x20, 0x3f, 0x8000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[1] & 0x80) != 0 ? (_mmcBanks[1] & 7) << 20 : 0x100000);
-            map.Set(0x80, 0x9f, 0x8000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[2] & 0x80) != 0 ? (_mmcBanks[2] & 7) << 20 : 0x200000);
-            map.Set(0xa0, 0xbf, 0x8000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[3] & 0x80) != 0 ? (_mmcBanks[3] & 7) << 20 : 0x300000);
-            map.Set(0xc0, 0xcf, 0x0000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[0] & 7) << 20);
-            map.Set(0xd0, 0xdf, 0x0000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[1] & 7) << 20);
-            map.Set(0xe0, 0xef, 0x0000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[2] & 7) << 20);
-            map.Set(0xf0, 0xff, 0x0000, 0xffff, Mapper.Read, (a, v) => { }, RamType.Rom, 0x1000, (_mmcBanks[3] & 7) << 20);
+            map.Set(0x00, 0x1f, 0x8000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[0] & 0x80) != 0 ? (_mmcBanks[0] & 7) << 20 : 0x000000);
+            map.Set(0x20, 0x3f, 0x8000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[1] & 0x80) != 0 ? (_mmcBanks[1] & 7) << 20 : 0x100000);
+            map.Set(0x80, 0x9f, 0x8000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[2] & 0x80) != 0 ? (_mmcBanks[2] & 7) << 20 : 0x200000);
+            map.Set(0xa0, 0xbf, 0x8000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[3] & 0x80) != 0 ? (_mmcBanks[3] & 7) << 20 : 0x300000);
+            map.Set(0xc0, 0xcf, 0x0000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[0] & 7) << 20);
+            map.Set(0xd0, 0xdf, 0x0000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[1] & 7) << 20);
+            map.Set(0xe0, 0xef, 0x0000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[2] & 7) << 20);
+            map.Set(0xf0, 0xff, 0x0000, 0xffff, RamType.Rom, Kind.Rom, 0x1000, (_mmcBanks[3] & 7) << 20);
         }
     }
 
     public void UpdateRamBanks()
     {
-        var Mapper = Snes.Mapper;
         var cpuMap = Snes.CpuMap;
-        cpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadCpuBwRam, WriteCpuBwRam, _bwCpuBank);
-        cpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadCpuBwRam, WriteCpuBwRam, _bwCpuBank);
-        Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadSa1BwRam, WriteSa1BwRam, _bwSa1Bank);
-        Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadSa1BwRam, WriteSa1BwRam, _bwSa1Bank);
-    }
-
-    public void Reset(string name, bool reset)
-    {
+        cpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, _bwCpuBank);
+        cpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, _bwCpuBank);
+        Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, _bwSa1Bank);
+        Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, _bwSa1Bank);
     }
 
     public new void Save(BinaryWriter bw)
     {
-
         bw.Write(_resetVector); bw.Write(_nmiVector); bw.Write(_irqVector); bw.Write(_snesMessage);
         bw.Write(_sa1Message); bw.Write(_snesCharConvIrqEnabled); bw.Write(_snesCharConvIrqFlag); WriteArray(bw, _mmcBanks);
         bw.Write(_sa1IrqEnabled); bw.Write(_sa1NmiEnabled); bw.Write(_nmiVectorSelect); bw.Write(_irqVectorSelect);
-        bw.Write(_irqEnabled); bw.Write(_irqRequest); bw.Write(_sa1IrqRequest); bw.Write(_sa1Wait);
+        bw.Write(_irqEnabled); bw.Write(_irqRequest); bw.Write(_sa1IrqRequest); bw.Write(Sa1Wait);
         bw.Write(_sa1Reset); bw.Write(_sa1NmiRequest); bw.Write(_charDmaActive); bw.Write(_bwCpuBank);
         bw.Write(_bwSa1Bank); bw.Write(_bwRamRegionProtect); bw.Write(_cpuIramProtect); bw.Write(_mathControl);
         bw.Write(_mathResult); bw.Write(_dmaControl); bw.Write(_dmaPriority); bw.Write(_dmaMode);
@@ -348,6 +410,7 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         bw.Write(_ry); bw.Write(_ps); bw.Write(_pbr); bw.Write(_dbr);
         bw.Write(_emulationMode); bw.Write(_dpr); bw.Write(FastMem); bw.Write(NmiEnabled);
         bw.Write(IrqEnabled); bw.Write(Cycles);
+
     }
 
     public new void Load(BinaryReader br)
@@ -355,7 +418,7 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         _resetVector = br.ReadInt32(); _nmiVector = br.ReadInt32(); _irqVector = br.ReadInt32(); _snesMessage = br.ReadInt32();
         _sa1Message = br.ReadInt32(); _snesCharConvIrqEnabled = br.ReadBoolean(); _snesCharConvIrqFlag = br.ReadBoolean(); _mmcBanks = ReadArray<int>(br, _mmcBanks.Length);
         _sa1IrqEnabled = br.ReadBoolean(); _sa1NmiEnabled = br.ReadBoolean(); _nmiVectorSelect = br.ReadBoolean(); _irqVectorSelect = br.ReadBoolean();
-        _irqEnabled = br.ReadBoolean(); _irqRequest = br.ReadBoolean(); _sa1IrqRequest = br.ReadBoolean(); _sa1Wait = br.ReadBoolean();
+        _irqEnabled = br.ReadBoolean(); _irqRequest = br.ReadBoolean(); _sa1IrqRequest = br.ReadBoolean(); Sa1Wait = br.ReadBoolean();
         _sa1Reset = br.ReadBoolean(); _sa1NmiRequest = br.ReadBoolean(); _charDmaActive = br.ReadBoolean(); _bwCpuBank = br.ReadInt32();
         _bwSa1Bank = br.ReadInt32(); _bwRamRegionProtect = br.ReadInt32(); _cpuIramProtect = br.ReadInt32(); _mathControl = br.ReadInt32();
         _mathResult = br.ReadInt32(); _dmaControl = br.ReadBoolean(); _dmaPriority = br.ReadInt32(); _dmaMode = br.ReadBoolean();
@@ -365,6 +428,10 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         _ry = br.ReadUInt16(); _ps = br.ReadByte(); _pbr = br.ReadByte(); _dbr = br.ReadByte();
         _emulationMode = br.ReadBoolean(); _dpr = br.ReadUInt16(); FastMem = br.ReadBoolean(); NmiEnabled = br.ReadBoolean();
         IrqEnabled = br.ReadBoolean(); Cycles = br.ReadUInt64();
+
+        UpdateMmcBanks();
+        UpdateRamBanks();
+
     }
 
     public List<RegisterInfo> GetIORegisters() =>
@@ -373,7 +440,7 @@ public partial class SnesSa1(Snes snes) : SnesCpu, IConsole
         new("2200|0-3","Message",$"{_snesMessage:X2}"),
         new("2200|4","Nmi Request",$"{_sa1NmiRequest}"),
         new("2200|5","Reset",$"{_sa1Reset}"),
-        new("2200|6","Wait",$"{_sa1Wait}"),
+        new("2200|6","Wait",$"{Sa1Wait}"),
         new("2200|7","Sa1 Irq Request",$"{_sa1IrqRequest}"),
         new("2201","",$""),
         new("2201|5","Char Conv Irq Enabled",$"{_snesCharConvIrqEnabled}"),

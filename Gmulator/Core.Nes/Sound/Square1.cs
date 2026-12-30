@@ -4,7 +4,7 @@ public class Square1 : BaseChannel
 {
     public Square1(Nes nes)
     {
-        nes.CpuMap.Set(0x00, 0x00, 0x4000, 0x4003, a => 0xff, Write, RamType.Register, 1);
+        nes.CpuMap.Set(0x00, 0x00, 0x4000, 0x4003, RamType.Register, Kind.IoReg, 1);
     }
 
     public void Write(int addr, int value)
@@ -17,7 +17,7 @@ public class Square1 : BaseChannel
                 EnvLoop = (value & 0x20) != 0;
                 LengthEnabled = !((value & 0x20) != 0);
                 Duty = (value & 0xc0) >> 6;
-                EnvStart = true;
+                //EnvStart = true;
                 break;
             case 0x4001:
                 SweepShift = value & 0x07;
@@ -27,7 +27,7 @@ public class Square1 : BaseChannel
                 SweepReload = true;
                 break;
             case 0x4002:
-                Frequency = (ushort)(Frequency & 0x0700 | value);
+                Frequency = (ushort)(Frequency & 0x0700 | value & 0xff);
                 break;
             case 0x4003:
                 Frequency = (ushort)((Frequency & 0xff) | (value & 0x07) << 8);
@@ -111,34 +111,30 @@ public class Square1 : BaseChannel
 
     public void Sweep()
     {
-        if (SweepReload)
-        {
-            if (SweepEnabled && !IsSweepMuted())
-                UpdateSweep();
+        if (SweepCounter == 0 && SweepEnabled && SweepShift > 0 && !IsSweepMuted())
+            UpdateSweep();
 
-            SweepReload = false;
+        if (SweepCounter == 0 || SweepReload)
+        {
             SweepCounter = SweepPeriod;
+            SweepReload = false;
         }
-        else if (SweepCounter > 0)
-            SweepCounter--;
         else
         {
-            SweepCounter = SweepPeriod;
-            if (SweepEnabled && !IsSweepMuted())
-                UpdateSweep();
+            SweepCounter--;
         }
     }
 
     private void UpdateSweep()
     {
-        var v = Frequency >> SweepShift;
+        var value = Frequency >> SweepShift;
         if (SweepNegate)
         {
-            Frequency -= v;
+            Frequency -= value;
             Frequency--;
         }
         else
-            Frequency += v;
+            Frequency += value;
     }
 
     public void Save(BinaryWriter bw)

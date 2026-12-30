@@ -72,8 +72,8 @@ namespace Gmulator.Core.Gbc
 
                         if (Breakpoints.Count > 0 && DbgState == DebugState.Running)
                         {
-                            if (!Run && Debugger.Execute(pc, CpuType.Gbc))
-                                DbgState = DebugState.Break;
+                            if (!Run)
+                                Debugger.Execute(pc, CpuType.Gbc);
                         }
 
                         if (DbgState == DebugState.Break)
@@ -118,14 +118,14 @@ namespace Gmulator.Core.Gbc
             {
                 Mapper ??= Mmu.LoadRom(name);
 
-                CpuMap.Set(0x00, 0x00, 0x0000, 0x3fff, Mapper.ReadRom, Mapper.WriteRom0, RamType.Rom, 1);
-                CpuMap.Set(0x00, 0x00, 0x4000, 0x7fff, Mapper.ReadRom, Mapper.WriteRom1, RamType.Rom, 1);
-                CpuMap.Set(0x00, 0x00, 0x8000, 0x9fff, Mmu.ReadVramBank, Mmu.WriteVramBank, RamType.Vram, 1);
-                CpuMap.Set(0x00, 0x00, 0xa000, 0xbfff, Mmu.ReadSram, Mmu.WriteSram, RamType.Sram, 1);
-                CpuMap.Set(0x00, 0x00, 0xc000, 0xdfff, Mmu.ReadWram, Mmu.WriteWram, RamType.Wram, 1);
-                CpuMap.Set(0x00, 0x00, 0xfe00, 0xfe9f, Mmu.ReadOam, (a, v) => { }, RamType.Oram, 1);
-                CpuMap.Set(0x00, 0x00, 0xff80, 0xfffe, Mmu.ReadIo, Mmu.WriteIo, RamType.Register, 1);
-
+                CpuMap.Set(0x00, 0x00, 0x0000, 0x3fff, RamType.Rom, Kind.Rom, 1);
+                CpuMap.Set(0x00, 0x00, 0x4000, 0x7fff, RamType.Rom, Kind.Rom, 1);
+                CpuMap.Set(0x00, 0x00, 0x8000, 0x9fff, RamType.Vram, Kind.Ppu, 1);
+                CpuMap.Set(0x00, 0x00, 0xa000, 0xbfff, RamType.Sram, Kind.Sram, 1);
+                CpuMap.Set(0x00, 0x00, 0xc000, 0xdfff, RamType.Wram, Kind.Wram, 1);
+                CpuMap.Set(0x00, 0x00, 0xfe00, 0xfe9f, RamType.Oram, Kind.Oram, 1);
+                CpuMap.Set(0x00, 0x00, 0xff04, 0xff07, RamType.Register, Kind.IoReg, 1);
+                CpuMap.Set(0x00, 0x00, 0xff80, 0xfffe, RamType.Register, Kind.Hram, 1);
             }
 
             if (Mapper != null)

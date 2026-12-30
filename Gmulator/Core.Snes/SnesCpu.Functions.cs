@@ -1,505 +1,648 @@
 ﻿namespace Gmulator.Core.Snes;
 
-public unsafe partial class SnesCpu
+public partial class SnesCpu
 {
-    private static ushort SetValue(ushort register, int value, bool memoryMode)
+    private static ushort SetValue(ushort register, int addr, bool memoryMode)
     {
         if (memoryMode)
-            return (ushort)((register & 0xff00) | value & 0xff);
+            return (ushort)((register & 0xff00) | addr & 0xff);
         else
-            return (ushort)value;
+            return (ushort)addr;
     }
 
-    private void Adc(int addr, int op)
+    private static void Adc(SnesCpu cpu, int addr, byte op)
     {
-        int value, b;
-        bool decimalMode = (_ps & FD) != 0;
-        bool mmem = MMem;
+        int b;
+        bool decimalMode = (cpu._ps & FD) != 0;
+        bool mmem = cpu.MMem;
         if (mmem)
         {
-            value = GetGet8bitImm(addr, op);
+            int value = cpu.GetGet8bitImm(addr, op);
 
             if (decimalMode)
             {
-                b = (_ra & 0xf) + (value & 0xf) + (_ps & FC);
+                b = (cpu._ra & 0xf) + (value & 0xf) + (cpu._ps & FC);
                 if (b > 0x09) b += 0x06;
-                SetFlagC(b >= 0x10);
-                b = (_ra & 0xf0) + (value & 0xf0) + (b & 0x10) + (b & 0xf);
+                cpu.SetFlagC(b >= 0x10);
+                b = (cpu._ra & 0xf0) + (value & 0xf0) + (b & 0x10) + (b & 0xf);
             }
             else
-                b = (byte)_ra + value + (_ps & FC);
+                b = (byte)cpu._ra + value + (cpu._ps & FC);
 
-            SetFlagV((~(_ra & 0xff ^ value) & (_ra & 0xff ^ b) & 0x80) == 0x80);
+            cpu.SetFlagV((~(cpu._ra & 0xff ^ value) & (cpu._ra & 0xff ^ b) & 0x80) == 0x80);
 
             if (decimalMode && (byte)b > 0x9f) b += 0x60;
 
-            SetFlagC(b >= 0x100);
-            _ra = (ushort)((_ra & 0xff00) | (b & 0xff));
+            cpu.SetFlagC(b >= 0x100);
+            cpu._ra = (ushort)((cpu._ra & 0xff00) | (b & 0xff));
         }
         else
         {
-            value = GetGet16bitImm(addr, op);
+            int value = cpu.GetGet16bitImm(addr, op);
             if (decimalMode)
             {
-                b = (_ra & 0xf) + (value & 0xf) + (_ps & FC);
+                b = (cpu._ra & 0xf) + (value & 0xf) + (cpu._ps & FC);
                 if (b > 0x09) b += 0x06;
-                SetFlagC(b >= 0x10);
-                b = (_ra & 0xf0) + (value & 0xf0) + (b & 0x10) + (b & 0xf);
+                cpu.SetFlagC(b >= 0x10);
+                b = (cpu._ra & 0xf0) + (value & 0xf0) + (b & 0x10) + (b & 0xf);
                 if (b > 0x9f) b += 0x60;
-                b = (_ra & 0xf00) + (value & 0xf00) + (b & 0x100) + (b & 0xff);
+                b = (cpu._ra & 0xf00) + (value & 0xf00) + (b & 0x100) + (b & 0xff);
                 if (b > 0x9ff) b += 0x600;
-                b = (_ra & 0xf000) + (value & 0xf000) + (b & 0x1000) + (b & 0xfff);
+                b = (cpu._ra & 0xf000) + (value & 0xf000) + (b & 0x1000) + (b & 0xfff);
             }
             else
             {
-                b = _ra + value + (_ps & FC);
+                b = cpu._ra + value + (cpu._ps & FC);
             }
 
-            SetFlagV((~(_ra ^ value) & (_ra ^ b) & 0x8000) == 0x8000);
+            cpu.SetFlagV((~(cpu._ra ^ value) & (cpu._ra ^ b) & 0x8000) == 0x8000);
 
             if (decimalMode && b > 0x9fff) b += 0x6000;
 
-            SetFlagC(b >= 0x10000);
-            _ra = (ushort)(b & 0xffff);
+            cpu.SetFlagC(b >= 0x10000);
+            cpu._ra = (ushort)(b & 0xffff);
         }
-        SetFlagZN(b, mmem);
+        cpu.SetFlagZN(b, mmem);
     }
 
-    private void And(int a, int op)
+    private static void Nop(SnesCpu cpu, int addr, byte op)
     {
-        bool mmem = MMem;
-        if (Disasm[op].Immediate)
+    }
+
+    private static void And(SnesCpu cpu, int addr, byte op)
+    {
+        bool mmem = cpu.MMem;
+        if (cpu.Disasm[op].Immediate)
         {
             if (mmem)
-                _ra = (ushort)((_ra & 0xff00) | _ra & a);
+                cpu._ra = (ushort)((cpu._ra & 0xff00) | cpu._ra & addr);
             else
-                _ra &= (ushort)a;
+                cpu._ra &= (ushort)addr;
         }
         else
         {
             if (mmem)
-                _ra = (ushort)(_ra & 0xff00 | Read(a) & _ra);
+                cpu._ra = (ushort)(cpu._ra & 0xff00 | cpu.Read(addr) & cpu._ra);
             else
-                _ra &= ReadWord(a);
+                cpu._ra &= cpu.ReadWord(addr);
         }
-        SetFlagZN(_ra, mmem);
+        cpu.SetFlagZN(cpu._ra, mmem);
     }
 
-    private void Asl(int value, int op)
+    private static void Asl(SnesCpu cpu, int addr, byte op)
     {
         int result;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (op == 0x0a)
         {
             if (mmem)
             {
-                SetFlagC((_ra & 0x80) != 0);
-                result = _ra & 0xff00 | ((_ra & 0xff) << 1) & 0xfe;
+                cpu.SetFlagC((cpu._ra & 0x80) != 0);
+                result = cpu._ra & 0xff00 | ((cpu._ra & 0xff) << 1) & 0xfe;
             }
             else
             {
-                SetFlagC((_ra & 0x8000) != 0);
-                result = (_ra << 1) & 0xfffe;
+                cpu.SetFlagC((cpu._ra & 0x8000) != 0);
+                result = (cpu._ra << 1) & 0xfffe;
             }
-            _ra = (ushort)result;
+            cpu._ra = (ushort)result;
         }
         else
         {
             if (mmem)
             {
-                result = Read(value);
-                SetFlagC((result & 0x80) != 0);
+                result = cpu.Read(addr);
+                cpu.SetFlagC((result & 0x80) != 0);
                 result = (result << 1) & 0xfe;
-                Write(value, (byte)result);
+                cpu.Write(addr, (byte)result);
             }
             else
             {
-                result = ReadWord(value);
-                SetFlagC((result & 0x8000) == 0x8000);
+                result = cpu.ReadWord(addr);
+                cpu.SetFlagC((result & 0x8000) == 0x8000);
                 result = (result << 1) & 0xfffe;
-                WriteWord(value, result);
-                Idle(); Idle();
+                cpu.WriteWord(addr, result);
+                cpu.Idle(); cpu.Idle();
             }
         }
-        SetFlagZN(result, mmem);
+        cpu.SetFlagZN(result, mmem);
     }
 
-    private void Brp(int m, int f)
+    private static void Bcc(SnesCpu cpu, int addr, byte op)
     {
-        if ((_ps & (1 << f)) != 0)
+        if ((cpu._ps & FC) == 0)
         {
-            Bra(m);
-            Idle();
+            Bra(cpu, addr, op);
+            cpu.Idle();
         }
         else
-        {
-            _pc++;
-            Read(_pc);
-        }
+            cpu._pc++;
     }
 
-    private void Brn(int m, int f)
+    private static void Bcs(SnesCpu cpu, int addr, byte op)
     {
-        if ((_ps & (1 << f)) == 0)
+        if ((cpu._ps & FC) != 0)
         {
-            Bra(m);
-            Idle();
+            Bra(cpu, addr, op);
+            cpu.Idle();
         }
         else
-        {
-            _pc++;
-            Read(_pc);
-        }
+            cpu._pc++;
     }
 
-    private void Bra(int op)
+    private static void Bne(SnesCpu cpu, int addr, byte op)
     {
-        _pc = (ushort)GetAddressMode(Disasm[op].Mode);
-        if (_emulationMode)
-            Idle();
+        if ((cpu._ps & FZ) == 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
     }
 
-    private void Bit(int a, int op)
+    private static void Beq(SnesCpu cpu, int addr, byte op)
+    {
+        if ((cpu._ps & FZ) != 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
+    }
+
+    private static void Bpl(SnesCpu cpu, int addr, byte op)
+    {
+        if ((cpu._ps & FN) == 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
+    }
+
+    private static void Bmi(SnesCpu cpu, int addr, byte op)
+    {
+        if ((cpu._ps & FN) != 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
+    }
+
+    private static void Bvc(SnesCpu cpu, int addr, byte op)
+    {
+        if ((cpu._ps & FV) == 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
+    }
+
+    private static void Bvs(SnesCpu cpu, int addr, byte op)
+    {
+        if ((cpu._ps & FV) != 0)
+        {
+            Bra(cpu, addr, op);
+            cpu.Idle();
+        }
+        else
+            cpu._pc++;
+    }
+
+
+    private static void Bra(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._pc = (ushort)cpu.GetAddressMode(ExecLut[op].Mode);
+        if (cpu._emulationMode)
+            cpu.Idle();
+    }
+
+    private static void Brl(SnesCpu cpu, int addr, byte op)
+    {
+        Bra(cpu, addr, op);
+    }
+
+    private static void Bit(SnesCpu cpu, int addr, byte op)
     {
         int v, b;
-        bool mmem = MMem;
-        if (Disasm[op].Immediate)
+        bool mmem = cpu.MMem;
+        if (cpu.Disasm[op].Immediate)
         {
             if (mmem)
             {
-                b = GetGet8bitImm(a, op);
-                v = (byte)_ra & b;
-                _ps = (byte)(((v & 0xFF) == 0) ? (_ps | FZ) : (_ps & ~FZ));
+                b = cpu.GetGet8bitImm(addr, op);
+                v = (byte)cpu._ra & b;
+                cpu._ps = (byte)(((v & 0xFF) == 0) ? (cpu._ps | FZ) : (cpu._ps & ~FZ));
             }
             else
             {
-                b = GetGet16bitImm(a, op);
-                v = _ra & b;
-                _ps = (byte)(((v & 0xFFFF) == 0) ? (_ps | FZ) : (_ps & ~FZ));
+                b = cpu.GetGet16bitImm(addr, op);
+                v = cpu._ra & b;
+                cpu._ps = (byte)(((v & 0xFFFF) == 0) ? (cpu._ps | FZ) : (cpu._ps & ~FZ));
             }
         }
         else
         {
             if (mmem)
             {
-                b = Read(a);
-                v = (byte)_ra & b;
-                _ps = (byte)(((v & 0xFF) == 0) ? (_ps | FZ) : (_ps & ~FZ));
-                _ps = (byte)(((b & FN) != 0) ? (_ps | FN) : (_ps & ~FN));
-                SetFlagV((b & FV) != 0);
+                b = cpu.Read(addr);
+                v = (byte)cpu._ra & b;
+                cpu._ps = (byte)(((v & 0xFF) == 0) ? (cpu._ps | FZ) : (cpu._ps & ~FZ));
+                cpu._ps = (byte)(((b & FN) != 0) ? (cpu._ps | FN) : (cpu._ps & ~FN));
+                cpu.SetFlagV((b & FV) != 0);
             }
             else
             {
-                b = ReadWord(a);
-                v = _ra & b;
-                _ps = (byte)(((v & 0xFFFF) == 0) ? (_ps | FZ) : (_ps & ~FZ));
-                _ps = (byte)(((b & 0x8000) != 0) ? (_ps | FN) : (_ps & ~FN));
-                SetFlagV((b & 0x4000) != 0);
-                Idle();
+                b = cpu.ReadWord(addr);
+                v = cpu._ra & b;
+                cpu._ps = (byte)(((v & 0xFFFF) == 0) ? (cpu._ps | FZ) : (cpu._ps & ~FZ));
+                cpu._ps = (byte)(((b & 0x8000) != 0) ? (cpu._ps | FN) : (cpu._ps & ~FN));
+                cpu.SetFlagV((b & 0x4000) != 0);
+                cpu.Idle();
             }
         }
     }
 
-    private void Cmp(int a, int op)
+    private static void Clc(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps = (byte)(cpu._ps & ~FC); 
+        cpu.Idle();
+    }
+
+    private static void Cld(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps = (byte)(cpu._ps & ~FD); 
+        cpu.Idle();
+    }
+
+    private static void Cli(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps = (byte)(cpu._ps & ~FI); 
+        cpu.Idle();
+    }
+
+    private static void Clv(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps = (byte)(cpu._ps & ~FV); 
+        cpu.Idle();
+    }
+
+    private static void Stp(SnesCpu cpu, int addr, byte op)
+    {
+        cpu.Idle();
+        cpu.Idle();
+    }
+
+    private static void Sed(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps |= FD; 
+        cpu.Idle();
+    }
+
+    private static void Phx(SnesCpu cpu, int addr, byte op)
+    {
+        cpu.PushX(cpu._rx);
+    }
+
+    private static void Phb(SnesCpu cpu, int addr, byte op)
+    {
+        cpu.Push(cpu._dbr);
+    }
+
+    private static void Wai(SnesCpu cpu, int addr, byte op)
+    {
+        cpu.Idle();
+        cpu.Idle();
+    }
+
+    private static void Sei(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps |= FI;
+    }
+
+    private static void Phy(SnesCpu cpu, int addr, byte op)
+    {
+        cpu.PushX(cpu._ry);
+    }
+
+    private static void Wdm(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._pc++;
+    }
+
+    private static void Sec(SnesCpu cpu, int addr, byte op)
+    {
+        cpu._ps |= FC; 
+        cpu.Idle();
+    }
+
+    private static void Cmp(SnesCpu cpu, int addr, byte op)
     {
         int v, r;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (mmem)
-            v = GetGet8bitImm(a, op);
+            v = cpu.GetGet8bitImm(addr, op);
         else
-            v = GetGet16bitImm(a, op);
+            v = cpu.GetGet16bitImm(addr, op);
 
-        r = _ra - v;
-        SetFlagC(mmem ? (_ra & 0xff) >= v : (_ra & 0xffff) >= v);
-        SetFlagZN(r, mmem);
+        r = cpu._ra - v;
+        cpu.SetFlagC(mmem ? (cpu._ra & 0xff) >= v : (cpu._ra & 0xffff) >= v);
+        cpu.SetFlagZN(r, mmem);
     }
 
-    private void Cpx(int a, int op)
+    private static void Cpx(SnesCpu cpu, int addr, byte op)
     {
         int v, r;
-        bool xmem = XMem;
+        bool xmem = cpu.XMem;
         if (xmem)
-            v = GetGet8bitImm(a, op);
+            v = cpu.GetGet8bitImm(addr, op);
         else
-            v = GetGet16bitImm(a, op);
+            v = cpu.GetGet16bitImm(addr, op);
 
-        r = _rx - v;
-        SetFlagC(_rx >= v);
-        SetFlagZN(r, xmem);
+        r = cpu._rx - v;
+        cpu.SetFlagC(cpu._rx >= v);
+        cpu.SetFlagZN(r, xmem);
     }
 
-    private void Cpy(int a, int op)
+    private static void Cpy(SnesCpu cpu, int addr, byte op)
     {
         int v, r;
-        bool xmem = XMem;
+        bool xmem = cpu.XMem;
         if (xmem)
-            v = GetGet8bitImm(a, op);
+            v = cpu.GetGet8bitImm(addr, op);
         else
-            v = GetGet16bitImm(a, op);
+            v = cpu.GetGet16bitImm(addr, op);
 
-        r = _ry - v;
-        SetFlagC(_ry >= v);
-        SetFlagZN(r, xmem);
+        r = cpu._ry - v;
+        cpu.SetFlagC(cpu._ry >= v);
+        cpu.SetFlagZN(r, xmem);
     }
 
-    private void Dec(int a, int op)
+    private static void Dec(SnesCpu cpu, int addr, byte op)
     {
         int b;
-        var mmem = MMem;
+        var mmem = cpu.MMem;
         if (op == 0x3a)
         {
             if (mmem)
-                _ra = (ushort)(_ra & 0xff00 | (_ra - 1) & 0xff);
+                cpu._ra = (ushort)(cpu._ra & 0xff00 | (cpu._ra - 1) & 0xff);
             else
-                _ra--;
-            SetFlagZN(_ra, mmem);
+                cpu._ra--;
+            cpu.SetFlagZN(cpu._ra, mmem);
         }
         else
         {
             if (mmem)
             {
-                b = (byte)(Read(a) - 1);
-                Write(a, (byte)b);
+                b = (byte)(cpu.Read(addr) - 1);
+                cpu.Write(addr, (byte)b);
             }
             else
             {
-                b = (ushort)(ReadWord(a) - 1);
-                WriteWord(a, b);
+                b = (ushort)(cpu.ReadWord(addr) - 1);
+                cpu.WriteWord(addr, b);
             }
-            SetFlagZN(b, mmem);
+            cpu.SetFlagZN(b, mmem);
         }
     }
 
-    private void Dex()
+    private static void Dex(SnesCpu cpu, int addr, byte op)
     {
-        _rx = SetValue(_rx, _rx - 1, XMem);
-        SetFlagZN(_rx, XMem);
+        cpu._rx = SetValue(cpu._rx, cpu._rx - 1, cpu.XMem);
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
     }
 
-    private void Dey()
+    private static void Dey(SnesCpu cpu, int addr, byte op)
     {
-        _ry = SetValue(_ry, _ry - 1, XMem);
-        SetFlagZN(_ry, XMem);
+        cpu._ry = SetValue(cpu._ry, cpu._ry - 1, cpu.XMem);
+        cpu.SetFlagZN(cpu._ry, cpu.XMem);
     }
 
-    private void Eor(int addr, int op)
+    private static void Eor(SnesCpu cpu, int addr, byte op)
     {
-        var mmem = MMem;
-        if (Disasm[op].Immediate)
+        var mmem = cpu.MMem;
+        if (cpu.Disasm[op].Immediate)
         {
-            addr = _ra ^ addr;
-            _ra = (ushort)addr;
+            addr = cpu._ra ^ addr;
+            cpu._ra = (ushort)addr;
         }
         else
         {
             if (mmem)
-                _ra ^= GetGet8bitImm(addr, op);
+                cpu._ra ^= cpu.GetGet8bitImm(addr, op);
             else
-                _ra ^= GetGet16bitImm(addr, op);
+                cpu._ra ^= cpu.GetGet16bitImm(addr, op);
         }
-        SetFlagZN(_ra, mmem);
+        cpu.SetFlagZN(cpu._ra, mmem);
     }
 
-    private void Inc(int a, int op)
+    private static void Inc(SnesCpu cpu, int addr, byte op)
     {
-        var mmem = MMem;
+        var mmem = cpu.MMem;
         if (op == 0x1a)
         {
             if (mmem)
             {
-                int v = _ra + 1;
-                _ra = (ushort)((_ra & 0xff00) | (byte)v);
+                int v = cpu._ra + 1;
+                cpu._ra = (ushort)((cpu._ra & 0xff00) | (byte)v);
             }
             else
-                _ra++;
-            SetFlagZN(_ra, mmem);
+                cpu._ra++;
+            cpu.SetFlagZN(cpu._ra, mmem);
         }
         else
         {
             int b;
             if (mmem)
             {
-                b = (byte)(Read(a) + 1);
-                Write(a, (byte)b);
+                b = (byte)(cpu.Read(addr) + 1);
+                cpu.Write(addr, (byte)b);
             }
             else
             {
-                b = (ushort)(ReadWord(a) + 1);
-                WriteWord(a, b);
+                b = (ushort)(cpu.ReadWord(addr) + 1);
+                cpu.WriteWord(addr, b);
             }
-            SetFlagZN(b, mmem);
+            cpu.SetFlagZN(b, mmem);
         }
     }
 
-    private void Inx()
+    private static void Inx(SnesCpu cpu, int addr, byte op)
     {
-        _rx = SetValue(_rx, _rx + 1, XMem);
-        SetFlagZN(_rx, XMem);
+        cpu._rx = SetValue(cpu._rx, cpu._rx + 1, cpu.XMem);
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
     }
 
-    private void Iny()
+    private static void Iny(SnesCpu cpu, int addr, byte op)
     {
-        _ry = SetValue(_ry, _ry + 1, XMem);
-        SetFlagZN(_ry, XMem);
+        cpu._ry = SetValue(cpu._ry, cpu._ry + 1, cpu.XMem);
+        cpu.SetFlagZN(cpu._ry, cpu.XMem);
     }
 
-    private void Jml(int value, int op)
+    private static void Jml(SnesCpu cpu, int addr, byte op)
     {
         if (op == 0x5c)
         {
-            _pbr = (byte)(value >> 16);
-            _pc = (ushort)value;
+            cpu._pbr = (byte)(addr >> 16);
+            cpu._pc = (ushort)addr;
         }
         else if (op == 0x6c)
         {
-            var addr = ReadLong(value);
-            _pc = (ushort)addr;
-            _pbr = (byte)(addr >> 16);
+            addr = cpu.ReadLong(addr);
+            cpu._pc = (ushort)addr;
+            cpu._pbr = (byte)(addr >> 16);
         }
 
     }
 
-    private void Jmp(int value, int op)
+    private static void Jmp(SnesCpu cpu, int addr, byte op)
     {
         if (op == 0x4c)
-            _pc = (ushort)value;
+            cpu._pc = (ushort)addr;
         else if (op == 0xdc)
         {
-            var addr = ReadLong(value);
-            _pc = (ushort)addr;
-            _pbr = (byte)(addr >> 16);
+            addr = cpu.ReadLong(addr);
+            cpu._pc = (ushort)addr;
+            cpu._pbr = (byte)(addr >> 16);
         }
         else
-            _pc = ReadWord(value);
+            cpu._pc = cpu.ReadWord(addr);
     }
 
-    private void Jsr(int v, int op)
+    private static void Jsr(SnesCpu cpu, int addr, byte op)
     {
-        _pc--;
+        cpu._pc--;
         if (op == 0x20 || op == 0x22)
         {
-            PushWord(_pc, true);
-            _pc = (ushort)(_pbr << 16 | (ushort)v);
+            cpu.PushWord(cpu._pc, true);
+            cpu._pc = (ushort)(cpu._pbr << 16 | (ushort)addr);
         }
         else
         {
-            PushWord(_pc);
-            _pc = ReadWord(v);
-            WrapStackPointer();
+            cpu.PushWord(cpu._pc);
+            cpu._pc = cpu.ReadWord(addr);
+            cpu.WrapStackPointer();
         }
     }
 
-    private void Jsl(int v)
+    private static void Jsl(SnesCpu cpu, int addr, byte op)
     {
-        var pc = this._pc - 1;
-        Push(_pbr);
-        Push((byte)(pc >> 8));
-        Push((byte)pc);
-        this._pc = (ushort)v;
-        _pbr = (byte)(v >> 16);
-        WrapStackPointer();
+        var pc = cpu._pc - 1;
+        cpu.Push(cpu._pbr);
+        cpu.Push((byte)(pc >> 8));
+        cpu.Push((byte)pc);
+        cpu._pc = (ushort)addr;
+        cpu._pbr = (byte)(addr >> 16);
+        cpu.WrapStackPointer();
     }
 
-    private void Lda(int value, int op)
+    private static void Lda(SnesCpu cpu, int addr, byte op)
     {
-        var mmem = MMem;
-        if (Disasm[op].Immediate)
-            _ra = SetValue(_ra, value, MMem);
+        var mmem = cpu.MMem;
+        if (cpu.Disasm[op].Immediate)
+            cpu._ra = SetValue(cpu._ra, addr, mmem);
         else
         {
             if (mmem)
-                _ra = (ushort)((_ra & 0xff00) | GetGet8bitImm(value, op));
+                cpu._ra = (ushort)((cpu._ra & 0xff00) | cpu.GetGet8bitImm(addr, op));
             else
-                _ra = GetGet16bitImm(value, op);
+                cpu._ra = cpu.GetGet16bitImm(addr, op);
         }
-        SetFlagZN(_ra, mmem);
+        cpu.SetFlagZN(cpu._ra, mmem);
     }
 
-    private void Ldx(int value, int op)
+    private static void Ldx(SnesCpu cpu, int addr, byte op)
     {
-        var xmem = XMem;
-        if (Disasm[op].Immediate)
-            _rx = SetValue(_rx, value, xmem);
+        var xmem = cpu.XMem;
+        if (cpu.Disasm[op].Immediate)
+            cpu._rx = SetValue(cpu._rx, addr, xmem);
         else
-            _rx = xmem ? SetValue(_rx, Read(value), xmem) : ReadWord(value);
-        SetFlagZN(_rx, xmem);
+            cpu._rx = xmem ? SetValue(cpu._rx, cpu.Read(addr), xmem) : cpu.ReadWord(addr);
+        cpu.SetFlagZN(cpu._rx, xmem);
     }
 
-    private void Ldy(int value, int op)
+    private static void Ldy(SnesCpu cpu, int addr, byte op)
     {
-        var xmem = XMem;
-        if (Disasm[op].Immediate)
-            _ry = SetValue(_ry, value, xmem);
+        var xmem = cpu.XMem;
+        if (cpu.Disasm[op].Immediate)
+            cpu._ry = SetValue(cpu._ry, addr, xmem);
         else
-            _ry = xmem ? SetValue(_ry, Read(value), xmem) : ReadWord(value);
+            cpu._ry = xmem ? SetValue(cpu._ry, cpu.Read(addr), xmem) : cpu.ReadWord(addr);
 
-        SetFlagZN(_ry, xmem);
+        cpu.SetFlagZN(cpu._ry, xmem);
     }
 
-    private void Lsr(int value, int op)
+    private static void Lsr(SnesCpu cpu, int addr, byte op)
     {
         int result;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (op == 0x4a)
         {
-            SetFlagC(((byte)_ra & 0x01) != 0);
+            cpu.SetFlagC(((byte)cpu._ra & 0x01) != 0);
             if (mmem)
             {
-                result = _ra & 0xff;
+                result = cpu._ra & 0xff;
                 result = (result >> 1) & 0x7f;
             }
             else
-                result = (_ra >> 1) & 0x7fff;
-            _ra = SetValue(_ra, result, mmem);
+                result = (cpu._ra >> 1) & 0x7fff;
+            cpu._ra = SetValue(cpu._ra, result, mmem);
         }
         else
         {
             if (mmem)
             {
-                result = Read(value);
-                SetFlagC((result & 0x01) != 0);
+                result = cpu.Read(addr);
+                cpu.SetFlagC((result & 0x01) != 0);
                 result = (byte)((result >> 1) & 0x7f);
-                Write(value, (byte)result);
+                cpu.Write(addr, (byte)result);
             }
             else
             {
-                result = ReadWord(value);
-                SetFlagC((result & 0x01) != 0);
+                result = cpu.ReadWord(addr);
+                cpu.SetFlagC((result & 0x01) != 0);
                 result = (ushort)((result >> 1) & 0x7fff);
-                WriteWord(value, result);
+                cpu.WriteWord(addr, result);
             }
         }
-        SetFlagZN(result, mmem);
+        cpu.SetFlagZN(result, mmem);
     }
 
-    private void Mvn()
+    private static void Mvn(SnesCpu cpu, int addr, byte op)
     {
-        bool xmem = XMem;
-        int src = Read(PBPC + 1);
-        int dst = Read(PBPC);
-        _dbr = (byte)dst;
-        int v = Read((src << 16) | (xmem ? (byte)_rx : _rx));
-        Write((dst << 16) | (xmem ? (byte)_ry : _ry), (byte)v);
-        _rx++;
-        _ry++;
-        _ra = (ushort)(_ra - 1);
-        _pc = (ushort)((_ra != 0xffff) ? (_pc - 1) : (_pc + 2));
-        Idle();
+        bool xmem = cpu.XMem;
+        int src = cpu.Read(cpu.PBPC + 1);
+        int dst = cpu.Read(cpu.PBPC);
+        cpu._dbr = (byte)dst;
+        int v = cpu.Read((src << 16) | (xmem ? (byte)cpu._rx : cpu._rx));
+        cpu.Write((dst << 16) | (xmem ? (byte)cpu._ry : cpu._ry), (byte)v);
+        cpu._rx++;
+        cpu._ry++;
+        cpu._ra = (ushort)(cpu._ra - 1);
+        cpu._pc = (ushort)((cpu._ra != 0xffff) ? (cpu._pc - 1) : (cpu._pc + 2));
+        cpu.Idle();
     }
 
-    private void Mvp()
+    private static void Mvp(SnesCpu cpu, int addr, byte op)
     {
-        bool xmem = XMem;
-        int src = Read(_pbr << 16 | (_pc + 1));
-        int dst = Read(_pbr << 16 | _pc);
-        _dbr = (byte)dst;
-        byte value = Read((src << 16) | (xmem ? (byte)_rx : _rx));
-        Write((dst << 16) | (xmem ? (byte)_ry : _ry), value);
-        _rx--;
-        _ry--;
-        _ra = (ushort)(_ra - 1);
-        _pc = (ushort)((_ra != 0xffff) ? (_pc - 1) : (_pc + 2));
-        Idle();
+        bool xmem = cpu.XMem;
+        int src = cpu.Read(cpu._pbr << 16 | (cpu._pc + 1));
+        int dst = cpu.Read(cpu._pbr << 16 | cpu._pc);
+        cpu._dbr = (byte)dst;
+        byte value = cpu.Read((src << 16) | (xmem ? (byte)cpu._rx : cpu._rx));
+        cpu.Write((dst << 16) | (xmem ? (byte)cpu._ry : cpu._ry), value);
+        cpu._rx--;
+        cpu._ry--;
+        cpu._ra = (ushort)(cpu._ra - 1);
+        cpu._pc = (ushort)((cpu._ra != 0xffff) ? (cpu._pc - 1) : (cpu._pc + 2));
+        cpu.Idle();
     }
 
     public virtual void Irq()
@@ -544,505 +687,505 @@ public unsafe partial class SnesCpu
         _pbr = 0;
     }
 
-    private void Ora(int addr, int op)
+    private static void Ora(SnesCpu cpu, int addr, byte op)
     {
-        bool mmem = MMem;
-        if (Disasm[op].Immediate)
+        bool mmem = cpu.MMem;
+        if (cpu.Disasm[op].Immediate)
         {
-            addr = _ra | addr;
-            _ra = (ushort)addr;
+            addr = cpu._ra | addr;
+            cpu._ra = (ushort)addr;
         }
         else
         {
             if (mmem)
-                _ra |= GetGet8bitImm(addr, op);
+                cpu._ra |= cpu.GetGet8bitImm(addr, op);
             else
-                _ra |= GetGet16bitImm(addr, op);
+                cpu._ra |= cpu.GetGet16bitImm(addr, op);
         }
-        SetFlagZN(_ra, mmem);
+        cpu.SetFlagZN(cpu._ra, mmem);
     }
 
-    private void Pea(int v)
+    private static void Pea(SnesCpu cpu, int addr, byte op)
     {
-        PushWord(v);
-        WrapStackPointer();
+        cpu.PushWord(addr);
+        cpu.WrapStackPointer();
     }
 
-    private void Pei(int v)
+    private static void Pei(SnesCpu cpu, int addr, byte op)
     {
-        PushWord(ReadWord(v));
-        WrapStackPointer();
+        cpu.PushWord(cpu.ReadWord(addr));
+        cpu.WrapStackPointer();
     }
 
-    private void Per(int v)
+    private static void Per(SnesCpu cpu, int addr, byte op)
     {
-        PushWord(_pc + v);
-        WrapStackPointer();
+        cpu.PushWord(cpu._pc + addr);
+        cpu.WrapStackPointer();
     }
 
-    private void Pha()
+    private static void Pha(SnesCpu cpu, int addr, byte op)
     {
-        PushM(_ra);
-        WrapStackPointer();
+        cpu.PushM(cpu._ra);
+        cpu.WrapStackPointer();
     }
 
-    private void Phd()
+    private static void Phd(SnesCpu cpu, int addr, byte op)
     {
-        PushWord(_dpr);
-        WrapStackPointer();
+        cpu.PushWord(cpu._dpr);
+        cpu.WrapStackPointer();
     }
 
-    private void Phk()
+    private static void Phk(SnesCpu cpu, int addr, byte op)
     {
-        Push(_pbr);
-        WrapStackPointer();
+        cpu.Push(cpu._pbr);
+        cpu.WrapStackPointer();
     }
 
-    private void Php()
+    private static void Php(SnesCpu cpu, int addr, byte op)
     {
-        Push(_ps);
-        WrapStackPointer();
+        cpu.Push(cpu._ps);
+        cpu.WrapStackPointer();
     }
 
-    private void Pla()
+    private static void Pla(SnesCpu cpu, int addr, byte op)
     {
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (mmem)
-            _ra = (ushort)(_ra & 0xff00 | Pop(true));
+            cpu._ra = (ushort)(cpu._ra & 0xff00 | cpu.Pop(true));
         else
-            _ra = PopWord();
-        SetFlagZN(_ra, mmem);
+            cpu._ra = cpu.PopWord();
+        cpu.SetFlagZN(cpu._ra, mmem);
     }
 
-    private void Pld()
+    private static void Pld(SnesCpu cpu, int addr, byte op)
     {
-        _dpr = PopWord();
-        SetFlagZN(_dpr, false);
-        WrapStackPointer();
+        cpu._dpr = cpu.PopWord();
+        cpu.SetFlagZN(cpu._dpr, false);
+        cpu.WrapStackPointer();
     }
 
-    private void Plx()
+    private static void Plx(SnesCpu cpu, int addr, byte op)
     {
-        bool xmem = XMem;
+        bool xmem = cpu.XMem;
         if (xmem)
-            _rx = SetValue(_rx, Pop(true), xmem);
+            cpu._rx = SetValue(cpu._rx, cpu.Pop(true), xmem);
         else
-            _rx = PopWord();
-        SetFlagZN(_rx, xmem);
+            cpu._rx = cpu.PopWord();
+        cpu.SetFlagZN(cpu._rx, xmem);
     }
 
-    private void Ply()
+    private static void Ply(SnesCpu cpu, int addr, byte op)
     {
-        bool xmem = XMem;
+        bool xmem = cpu.XMem;
         if (xmem)
-            _ry = SetValue(_ry, Pop(true), xmem);
+            cpu._ry = SetValue(cpu._ry, cpu.Pop(true), xmem);
         else
-            _ry = PopWord();
-        SetFlagZN(_ry, xmem);
+            cpu._ry = cpu.PopWord();
+        cpu.SetFlagZN(cpu._ry, xmem);
     }
 
-    private void Plb()
+    private static void Plb(SnesCpu cpu, int addr, byte op)
     {
-        _dbr = Pop();
-        SetFlagZN(_dbr, true);
-        WrapStackPointer();
-        Idle(); Idle();
+        cpu._dbr = cpu.Pop();
+        cpu.SetFlagZN(cpu._dbr, true);
+        cpu.WrapStackPointer();
+        cpu.Idle(); cpu.Idle();
     }
 
-    private void Plp()
+    private static void Plp(SnesCpu cpu, int addr, byte op)
     {
-        if (_emulationMode)
-            _ps = (byte)(Pop(true) | 0x30);
+        if (cpu._emulationMode)
+            cpu._ps = (byte)(cpu.Pop(true) | 0x30);
         else
-            _ps = Pop();
+            cpu._ps = cpu.Pop();
 
-        if (XMem)
+        if (cpu.XMem)
         {
-            _rx &= 0xff;
-            _ry &= 0xff;
+            cpu._rx &= 0xff;
+            cpu._ry &= 0xff;
         }
-        WrapStackPointer();
+        cpu.WrapStackPointer();
     }
 
-    private void Rep(int v)
+    private static void Rep(SnesCpu cpu, int addr, byte op)
     {
-        _ps &= (byte)~v;
-        if (_emulationMode)
-            _ps |= FX | FM;
+        cpu._ps &= (byte)~addr;
+        if (cpu._emulationMode)
+            cpu._ps |= FX | FM;
     }
 
-    private void Rol(int value, int op)
+    private static void Rol(SnesCpu cpu, int addr, byte op)
     {
         int msb;
         int result;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (op == 0x2a)
         {
             if (mmem)
             {
-                msb = _ra & 0x80;
-                result = _ra & 0xff;
+                msb = cpu._ra & 0x80;
+                result = cpu._ra & 0xff;
                 result <<= 1;
-                if ((_ps & FC) != 0)
+                if ((cpu._ps & FC) != 0)
                     result |= 0x01;
-                _ra = SetValue(_ra, result, mmem);
+                cpu._ra = SetValue(cpu._ra, result, mmem);
             }
             else
             {
-                msb = _ra & 0x8000;
-                _ra <<= 1;
-                if ((_ps & FC) == FC)
-                    _ra |= 0x01;
-                result = _ra & 0xffff;
+                msb = cpu._ra & 0x8000;
+                cpu._ra <<= 1;
+                if ((cpu._ps & FC) == FC)
+                    cpu._ra |= 0x01;
+                result = cpu._ra & 0xffff;
             }
         }
         else
         {
             if (mmem)
             {
-                result = Read(value);
+                result = cpu.Read(addr);
                 msb = result & 0x80;
                 result = (byte)(result << 1);
-                if ((_ps & FC) != 0)
+                if ((cpu._ps & FC) != 0)
                     result |= 0x01;
-                Write(value, (byte)result);
+                cpu.Write(addr, (byte)result);
             }
             else
             {
-                result = ReadWord(value);
+                result = cpu.ReadWord(addr);
                 msb = result & 0x8000;
                 result = (ushort)(result << 1);
-                if ((_ps & FC) == FC)
+                if ((cpu._ps & FC) == FC)
                     result |= 0x01;
-                WriteWord(value, result);
+                cpu.WriteWord(addr, result);
             }
         }
-        SetFlagC(msb != 0);
-        SetFlagZN(result, mmem);
+        cpu.SetFlagC(msb != 0);
+        cpu.SetFlagZN(result, mmem);
     }
 
-    private void Ror(int value, int op)
+    private static void Ror(SnesCpu cpu, int addr, byte op)
     {
         int bit0, result;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (op == 0x6a)
         {
             if (mmem)
             {
-                result = _ra & 0xff;
+                result = cpu._ra & 0xff;
                 bit0 = result & 0x01;
                 result >>= 1;
-                if ((_ps & FC) != 0)
+                if ((cpu._ps & FC) != 0)
                     result |= 0x80;
-                _ra = SetValue(_ra, result, mmem);
+                cpu._ra = SetValue(cpu._ra, result, mmem);
             }
             else
             {
-                bit0 = _ra & 0x01;
-                _ra >>= 1;
-                if ((_ps & FC) == FC)
-                    _ra |= 0x8000;
-                result = _ra & 0xffff;
+                bit0 = cpu._ra & 0x01;
+                cpu._ra >>= 1;
+                if ((cpu._ps & FC) == FC)
+                    cpu._ra |= 0x8000;
+                result = cpu._ra & 0xffff;
             }
         }
         else
         {
             if (mmem)
             {
-                result = Read(value);
+                result = cpu.Read(addr);
                 bit0 = result & 0x01;
                 result = (byte)(result >> 1);
-                if ((_ps & FC) != 0)
+                if ((cpu._ps & FC) != 0)
                     result |= 0x80;
-                Write(value, (byte)result);
+                cpu.Write(addr, (byte)result);
             }
             else
             {
-                result = ReadWord(value);
+                result = cpu.ReadWord(addr);
                 bit0 = result & 0x01;
                 result = (ushort)(result >> 1);
-                if ((_ps & FC) != 0)
+                if ((cpu._ps & FC) != 0)
                     result |= 0x8000;
-                WriteWord(value, result);
+                cpu.WriteWord(addr, result);
             }
 
         }
-        SetFlagC(bit0 != 0);
-        SetFlagZN(result, mmem);
+        cpu.SetFlagC(bit0 != 0);
+        cpu.SetFlagZN(result, mmem);
     }
 
-    private void Rti()
+    private static void Rti(SnesCpu cpu, int addr, byte op)
     {
-        if (_emulationMode)
+        if (cpu._emulationMode)
         {
-            _ps = (byte)(Pop(true) | 0x30);
-            _pc = PopWord();
+            cpu._ps = (byte)(cpu.Pop(true) | 0x30);
+            cpu._pc = cpu.PopWord();
         }
         else
         {
-            _ps = Pop();
-            _pc = PopWord();
-            _pbr = Pop();
+            cpu._ps = cpu.Pop();
+            cpu._pc = cpu.PopWord();
+            cpu._pbr = cpu.Pop();
         }
     }
 
-    private void Rtl()
+    private static void Rtl(SnesCpu cpu, int addr, byte op)
     {
-        var v = _pbr << 16 | PopWord();
-        _pbr = Pop();
-        _pc = (ushort)(v | _pbr << 16);
-        _pc++;
-        WrapStackPointer();
+        var v = cpu._pbr << 16 | cpu.PopWord();
+        cpu._pbr = cpu.Pop();
+        cpu._pc = (ushort)(v | cpu._pbr << 16);
+        cpu._pc++;
+        cpu.WrapStackPointer();
     }
 
-    private void Rts()
+    private static void Rts(SnesCpu cpu, int addr, byte op)
     {
-        _pc = Pop(true);
-        _pc |= (ushort)(Pop(true) << 8);
-        _pc |= (ushort)(_pbr << 16);
-        _pc++;
+        cpu._pc = cpu.Pop(true);
+        cpu._pc |= (ushort)(cpu.Pop(true) << 8);
+        cpu._pc |= (ushort)(cpu._pbr << 16);
+        cpu._pc++;
     }
 
-    private void Sep(int v)
+    private static void Sep(SnesCpu cpu, int addr, byte op)
     {
-        _ps |= (byte)v;
-        if (_emulationMode)
-            _ps |= FX | FM;
+        cpu._ps |= (byte)addr;
+        if (cpu._emulationMode)
+            cpu._ps |= FX | FM;
 
-        if (XMem)
+        if (cpu.XMem)
         {
-            _rx &= 0xFF;
-            _ry &= 0xFF;
+            cpu._rx &= 0xFF;
+            cpu._ry &= 0xFF;
         }
     }
 
-    private void Sbc(int a, int op)
+    private static void Sbc(SnesCpu cpu, int addr, byte op)
     {
         int v, b;
-        bool decimalMode = (_ps & FD) != 0;
-        bool mmem = MMem;
+        bool decimalMode = (cpu._ps & FD) != 0;
+        bool mmem = cpu.MMem;
         if (mmem)
         {
-            v = ~GetGet8bitImm(a, op) & 0xff;
+            v = ~cpu.GetGet8bitImm(addr, op) & 0xff;
             if (decimalMode)
             {
-                b = (ushort)((_ra & 0xf) + (v & 0xf) + FlagC);
+                b = (ushort)((cpu._ra & 0xf) + (v & 0xf) + cpu.FlagC);
                 if (b < 0x10) b -= 0x06;
-                SetFlagC(b >= 0x10);
-                b = (ushort)((_ra & 0xf0) + (v & 0xf0) + (b & 0x10) + (b & 0xf));
+                cpu.SetFlagC(b >= 0x10);
+                b = (ushort)((cpu._ra & 0xf0) + (v & 0xf0) + (b & 0x10) + (b & 0xf));
             }
             else
-                b = (_ra & 0xff) + v + FlagC;
+                b = (cpu._ra & 0xff) + v + cpu.FlagC;
 
-            SetFlagV((~(_ra & 0xff ^ v) & (_ra & 0xff ^ b) & 0x80) == 0x80);
+            cpu.SetFlagV((~(cpu._ra & 0xff ^ v) & (cpu._ra & 0xff ^ b) & 0x80) == 0x80);
             if (decimalMode && b < 0x100) b -= 0x60;
 
-            SetFlagC(b > 0xff);
-            _ra = (ushort)(_ra & 0xff00 | b & 0xff);
+            cpu.SetFlagC(b > 0xff);
+            cpu._ra = (ushort)(cpu._ra & 0xff00 | b & 0xff);
         }
         else
         {
-            v = (ushort)~GetGet16bitImm(a, op);
+            v = (ushort)~cpu.GetGet16bitImm(addr, op);
             if (decimalMode)
             {
-                b = (_ra & 0xf) + (v & 0xf) + FlagC;
+                b = (cpu._ra & 0xf) + (v & 0xf) + cpu.FlagC;
                 if (b < 0x10) b -= 0x06;
-                SetFlagC(b >= 0x10);
-                b = (_ra & 0xf0) + (v & 0xf0) + (b > 0xf ? 0x10 : 0) + (b & 0xf);
+                cpu.SetFlagC(b >= 0x10);
+                b = (cpu._ra & 0xf0) + (v & 0xf0) + (b > 0xf ? 0x10 : 0) + (b & 0xf);
                 if (b < 0x100) b -= 0x60;
-                b = (_ra & 0xf00) + (v & 0xf00) + (b > 0xff ? 0x100 : 0) + (b & 0xff);
+                b = (cpu._ra & 0xf00) + (v & 0xf00) + (b > 0xff ? 0x100 : 0) + (b & 0xff);
                 if (b < 0x1000) b -= 0x600;
-                b = (_ra & 0xf000) + (v & 0xf000) + (b > 0xfff ? 0x1000 : 0) + (b & 0xfff);
+                b = (cpu._ra & 0xf000) + (v & 0xf000) + (b > 0xfff ? 0x1000 : 0) + (b & 0xfff);
             }
             else
-                b = _ra + v + FlagC;
+                b = cpu._ra + v + cpu.FlagC;
 
-            SetFlagV((~(_ra ^ v) & (_ra ^ b) & 0x8000) == 0x8000);
+            cpu.SetFlagV((~(cpu._ra ^ v) & (cpu._ra ^ b) & 0x8000) == 0x8000);
             if (decimalMode && b < 0x10000) b -= 0x6000;
 
-            SetFlagC(b > 0xffff);
+            cpu.SetFlagC(b > 0xffff);
 
-            _ra = (ushort)(b & 0xffff);
+            cpu._ra = (ushort)(b & 0xffff);
         }
-        SetFlagZN(b, mmem);
+        cpu.SetFlagZN(b, mmem);
     }
 
-    private void Sta(int a)
+    private static void Sta(SnesCpu cpu, int addr, byte op)
     {
-        if (MMem)
-            Write(a, (byte)_ra);
+        if (cpu.MMem)
+            cpu.Write(addr, (byte)cpu._ra);
         else
-            WriteWord(a, _ra);
+            cpu.WriteWord(addr, cpu._ra);
     }
 
-    private void Stx(int a)
+    private static void Stx(SnesCpu cpu, int addr, byte op)
     {
-        if (XMem)
-            Write(a, (byte)_rx);
+        if (cpu.XMem)
+            cpu.Write(addr, (byte)cpu._rx);
         else
-            WriteWord(a, _rx);
+            cpu.WriteWord(addr, cpu._rx);
     }
 
-    private void Sty(int a)
+    private static void Sty(SnesCpu cpu, int addr, byte op)
     {
-        if (XMem)
-            Write(a, (byte)_ry);
+        if (cpu.XMem)
+            cpu.Write(addr, (byte)cpu._ry);
         else
-            WriteWord(a, _ry);
+            cpu.WriteWord(addr, cpu._ry);
     }
 
-    private void Stz(int a)
+    private static void Stz(SnesCpu cpu, int addr, byte op)
     {
-        if (MMem)
-            Write(a, 0);
+        if (cpu.MMem)
+            cpu.Write(addr, 0);
         else
-            WriteWord(a, 0);
+            cpu.WriteWord(addr, 0);
     }
 
-    private void Tcd()
+    private static void Tcd(SnesCpu cpu, int addr, byte op)
     {
-        _dpr = _ra;
-        Idle();
-        SetFlagZN(_dpr, false);
+        cpu._dpr = cpu._ra;
+        cpu.Idle();
+        cpu.SetFlagZN(cpu._dpr, false);
     }
 
-    private void Tdc()
+    private static void Tdc(SnesCpu cpu, int addr, byte op)
     {
-        _ra = _dpr;
-        Idle();
-        SetFlagZN(_ra, false);
+        cpu._ra = cpu._dpr;
+        cpu.Idle();
+        cpu.SetFlagZN(cpu._ra, false);
     }
 
-    private void Trb(int a)
+    private static void Trb(SnesCpu cpu, int addr, byte op)
     {
         int v;
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (mmem)
         {
-            v = Read(a);
-            Write(a, (byte)(v & 0xff & ~_ra));
-            v &= _ra;
+            v = cpu.Read(addr);
+            cpu.Write(addr, (byte)(v & 0xff & ~cpu._ra));
+            v &= cpu._ra;
         }
         else
         {
-            v = ReadWord(a);
-            WriteWord(a, v & ~_ra);
-            v &= _ra;
+            v = cpu.ReadWord(addr);
+            cpu.WriteWord(addr, v & ~cpu._ra);
+            v &= cpu._ra;
         }
-        SetFlagZ(v, mmem);
+        cpu.SetFlagZ(v, mmem);
     }
 
-    private void Tsb(int a)
+    private static void Tsb(SnesCpu cpu, int addr, byte op)
     {
-        bool mmem = MMem;
+        bool mmem = cpu.MMem;
         if (mmem)
         {
-            int v = Read(a);
-            Write(a, (byte)(v | _ra));
-            v &= _ra;
-            SetFlagZ(v, mmem);
+            int v = cpu.Read(addr);
+            cpu.Write(addr, (byte)(v | cpu._ra));
+            v &= cpu._ra;
+            cpu.SetFlagZ(v, mmem);
         }
         else
         {
-            int v = ReadWord(a);
-            WriteWord(a, v | _ra);
-            v &= _ra;
-            SetFlagZ(v, mmem);
+            int v = cpu.ReadWord(addr);
+            cpu.WriteWord(addr, v | cpu._ra);
+            v &= cpu._ra;
+            cpu.SetFlagZ(v, mmem);
         }
     }
 
-    private void Tcs()
+    private static void Tcs(SnesCpu cpu, int addr, byte op)
     {
-        if (_emulationMode)
-            SetSp(_ra, true);
+        if (cpu._emulationMode)
+            cpu.SetSp(cpu._ra, true);
         else
-            _sp = _ra;
-        Idle();
+            cpu._sp = cpu._ra;
+        cpu.Idle();
     }
 
-    private void Tsc()
+    private static void Tsc(SnesCpu cpu, int addr, byte op)
     {
-        _ra = _sp;
-        Idle();
-        SetFlagZN(_ra, false);
+        cpu._ra = cpu._sp;
+        cpu.Idle();
+        cpu.SetFlagZN(cpu._ra, false);
     }
 
-    private void Tax()
+    private static void Tax(SnesCpu cpu, int addr, byte op)
     {
-        _rx = SetValue(_rx, _ra, XMem);
-        SetFlagZN(_rx, XMem);
-        Idle();
+        cpu._rx = SetValue(cpu._rx, cpu._ra, cpu.XMem);
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
+        cpu.Idle();
     }
 
-    private void Tay()
+    private static void Tay(SnesCpu cpu, int addr, byte op)
     {
-        _ry = SetValue(_ry, _ra, XMem); ;
-        SetFlagZN(_ry, XMem);
-        Idle();
+        cpu._ry = SetValue(cpu._ry, cpu._ra, cpu.XMem);
+        cpu.SetFlagZN(cpu._ry, cpu.XMem);
+        cpu.Idle();
     }
 
-    private void Tsx()
+    private static void Tsx(SnesCpu cpu, int addr, byte op)
     {
-        _rx = _sp;
-        SetFlagZN(_rx, XMem);
-        Idle();
+        cpu._rx = cpu._sp;
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
+        cpu.Idle();
     }
 
-    private void Txa()
+    private static void Txa(SnesCpu cpu, int addr, byte op)
     {
-        _ra = MMem ? SetValue(_ra, _rx, MMem) : _rx;
-        SetFlagZN(_ra, MMem);
-        Idle();
+        cpu._ra = cpu.MMem ? SetValue(cpu._ra, cpu._rx, cpu.MMem) : cpu._rx;
+        cpu.SetFlagZN(cpu._ra, cpu.MMem);
+        cpu.Idle();
     }
 
-    private void Txs()
+    private static void Txs(SnesCpu cpu, int addr, byte op)
     {
-        _sp = (ushort)(_emulationMode ? _rx | 0x100 : _rx);
-        Idle();
+        cpu._sp = (ushort)(cpu._emulationMode ? cpu._rx | 0x100 : cpu._rx);
+        cpu.Idle();
     }
 
-    private void Txy()
+    private static void Txy(SnesCpu cpu, int addr, byte op)
     {
-        _ry = _rx;
-        SetFlagZN(_rx, XMem);
-        Idle();
+        cpu._ry = cpu._rx;
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
+        cpu.Idle();
     }
 
-    private void Tyx()
+    private static void Tyx(SnesCpu cpu, int addr, byte op)
     {
-        _rx = _ry;
-        SetFlagZN(_rx, XMem);
-        Idle();
+        cpu._rx = cpu._ry;
+        cpu.SetFlagZN(cpu._rx, cpu.XMem);
+        cpu.Idle();
     }
 
-    private void Tya()
+    private static void Tya(SnesCpu cpu, int addr, byte op)
     {
-        _ra = SetValue(_ra, _ry, MMem);
-        SetFlagZN(_ra, MMem);
-        Idle();
+        cpu._ra = SetValue(cpu._ra, cpu._ry, cpu.MMem);
+        cpu.SetFlagZN(cpu._ra, cpu.MMem);
+        cpu.Idle();
     }
 
-    private void Xba()
+    private static void Xba(SnesCpu cpu, int addr, byte op)
     {
         int al, ah;
-        (al, ah) = (_ra >> 8, (byte)_ra);
-        _ra = (ushort)(ah << 8 | al);
-        Idle(); Idle();
-        SetFlagZN(_ra, true);
+        (al, ah) = (cpu._ra >> 8, (byte)cpu._ra);
+        cpu._ra = (ushort)(ah << 8 | al);
+        cpu.Idle(); cpu.Idle();
+        cpu.SetFlagZN(cpu._ra, true);
     }
 
-    private void Xce()
+    private static void Xce(SnesCpu cpu, int addr, byte op)
     {
-        (_emulationMode, bool c) = (FlagC != 0, _emulationMode);
-        _ps = c ? _ps |= FC : _ps &= unchecked((byte)~FC);
-        if (_emulationMode)
+        (cpu._emulationMode, bool c) = (cpu.FlagC != 0, cpu._emulationMode);
+        cpu._ps = c ? cpu._ps |= FC : cpu._ps &= unchecked((byte)~FC);
+        if (cpu._emulationMode)
         {
-            _ps |= FX | FM;
-            _rx &= 0xff;
-            _ry &= 0xff;
-            _sp &= 0xff | 1 << 8;
+            cpu._ps |= FX | FM;
+            cpu._rx &= 0xff;
+            cpu._ry &= 0xff;
+            cpu._sp &= 0xff | 1 << 8;
         }
-        Idle();
+        cpu.Idle();
     }
 
     private byte Pop(bool e = false)
@@ -1073,126 +1216,59 @@ public unsafe partial class SnesCpu
         else
             PushWord(v);
     }
-    private void PushX(int v)
+
+    private void PushX(int value)
     {
         if (XMem)
-            Push(v);
+            Push(value);
         else
         {
-            Push(v >> 8);
-            Push(v);
+            Push(value >> 8);
+            Push(value);
         }
         WrapStackPointer();
     }
 
-    private void Brk()
+    private static void Brk(SnesCpu cpu, int addr, byte op)
     {
-        Read(_pc++);
-        if (_emulationMode)
+        cpu.Read(cpu._pc++);
+        if (cpu._emulationMode)
         {
-            PushWord(_pc, true);
-            Push(_ps | FM, true);
-            _pc = ReadWord(BRKe);
+            cpu.PushWord(cpu._pc, true);
+            cpu.Push(cpu._ps | FM, true);
+            cpu._pc = cpu.ReadWord(BRKe);
         }
         else
         {
-            Push(_pbr);
-            PushWord(_pc);
-            Push(_ps, true);
-            _pc = ReadWord(BRKn);
+            cpu.Push(cpu._pbr);
+            cpu.PushWord(cpu._pc);
+            cpu.Push(cpu._ps, true);
+            cpu._pc = cpu.ReadWord(BRKn);
         }
-        _ps |= FI;
-        _ps &= unchecked((byte)~FD);
-        _pbr = 0;
+        cpu._ps |= FI;
+        cpu._ps &= unchecked((byte)~FD);
+        cpu._pbr = 0;
     }
 
-    private void Cop()
+    private static void Cop(SnesCpu cpu, int addr, byte op)
     {
-        Read(_pc++);
-        if (_emulationMode)
+        cpu.Read(cpu._pc++);
+        if (cpu._emulationMode)
         {
-            PushWord(_pc);
-            Push(_ps | FM, true);
-            _pc = ReadWord(COPe);
+            cpu.PushWord(cpu._pc);
+            cpu.Push(cpu._ps | FM, true);
+            cpu._pc = cpu.ReadWord(COPe);
         }
         else
         {
-            Push(_pbr);
-            PushWord(_pc);
-            Push(_ps, true);
-            _pc = ReadWord(COPn);
-            Idle();
+            cpu.Push(cpu._pbr);
+            cpu.PushWord(cpu._pc);
+            cpu.Push(cpu._ps, true);
+            cpu._pc = cpu.ReadWord(COPn);
+            cpu.Idle();
         }
-        _ps |= FI;
-        _ps &= unchecked((byte)~FD);
-        _pbr = 0;
-    }
-
-    public virtual void Reset(bool isSa1)
-    {
-        _sp = 0x0200;
-        Read(0);
-        Idle();
-        Read(0x100 | _sp--);
-        Read(0x100 | _sp--);
-        if (!isSa1)
-            _pc = (ushort)(Read(RESETe) | Read(RESETe + 1) << 8);
-
-        _ra = _rx = _ry = 0;
-        _ps = 0x34;
-        _dbr = 0x00;
-        _pbr = 0x00;
-        _dpr = 0x0000;
-        _emulationMode = true;
-        FastMem = false;
-        NmiEnabled = false;
-        IrqEnabled = false;
-        Cycles = 0;
-        StepOverAddr = -1;
-        _stepCounter = 0;
-    }
-
-    private void SetFlagC(bool flag)
-    {
-        if (flag) _ps |= FC;
-        else _ps &= unchecked((byte)~FC);
-    }
-
-    private void SetFlagZ(int v, bool isbyte)
-    {
-        if (isbyte)
-        {
-            if ((v & 0xff) == 0) _ps |= FZ;
-            else _ps &= unchecked((byte)~FZ);
-        }
-        else
-        {
-            if ((v & 0xffff) == 0) _ps |= FZ;
-            else _ps &= unchecked((byte)~FZ);
-        }
-    }
-
-    private void SetFlagZN(int v, bool isbyte)
-    {
-        if (isbyte)
-        {
-            if ((v & 0xff) == 0) _ps |= FZ;
-            else _ps &= unchecked((byte)~FZ);
-            if ((v & FN) != 0) _ps |= FN;
-            else _ps &= unchecked((byte)~FN);
-        }
-        else
-        {
-            if ((v & 0xffff) == 0) _ps |= FZ;
-            else _ps &= unchecked((byte)~FZ);
-            if ((v & FN << 8) != 0) _ps |= FN;
-            else _ps &= unchecked((byte)~FN);
-        }
-    }
-
-    private void SetFlagV(bool flag)
-    {
-        if (flag) _ps |= FV;
-        else _ps &= unchecked((byte)~FV);
+        cpu._ps |= FI;
+        cpu._ps &= unchecked((byte)~FD);
+        cpu._pbr = 0;
     }
 }

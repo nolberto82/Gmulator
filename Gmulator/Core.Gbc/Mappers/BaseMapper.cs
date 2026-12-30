@@ -2,9 +2,9 @@
 
 namespace Gmulator.Core.Gbc.Mappers;
 
-public abstract class BaseMapper : ISaveState
+public abstract class BaseMapper(byte[] rom, GbcMmu mmu) : ISaveState
 {
-    public GbcMmu Mmu { get; }
+    public GbcMmu Mmu { get; } = mmu;
     public int Rombank { get; set; }
     public int Rambank { get; set; }
     public bool CartRamEnabled { get; set; }
@@ -14,15 +14,7 @@ public abstract class BaseMapper : ISaveState
     public string MapperType { get; set; }
     public byte[] Sram { get; set; }
     private Timer Timer;
-    public byte[] Rom { get; set; }
-
-    public BaseMapper(byte[] rom, GbcMmu mmu)
-    {
-        Rom = rom;
-        Mmu = mmu;
-        //Mmu.SetMemory(0x0000, 0x4000, ReadRom, WriteRom0, RamType.Rom);
-        //Mmu.SetMemory(0x4000, 0x8000, ReadRom, WriteRom1, RamType.Rom);
-    }
+    public byte[] Rom { get; set; } = rom;
 
     public virtual void Reset() => Rombank = 1;
 

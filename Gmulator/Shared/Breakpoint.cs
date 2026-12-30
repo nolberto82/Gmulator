@@ -75,5 +75,5 @@ public enum RamType : int
 
 public enum CpuType
 {
-    Gbc, Nes, Snes, Spc, Sa1, Gsu
+    None, Gbc, Nes, Snes, Spc, Sa1, Gsu
 }

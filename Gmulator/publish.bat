@@ -1,0 +1,1 @@
+dotnet publish ./Gmulator/Gmulator.csproj -c DeckRelease -r win-x64

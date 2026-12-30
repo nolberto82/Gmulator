@@ -1,5 +1,6 @@
 ﻿using Gmulator.Interfaces;
 using System.ComponentModel.Design;
+using System.Numerics;
 
 namespace Gmulator.Core.Snes;
 
@@ -16,9 +17,11 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
     public byte[] Sram { get; private set; }
     public SnesMmu Mmu { get; private set; }
 
-    public List<MemoryHandler> MemoryHandler = map.Handlers;
+    public MemoryHandler[] MemoryHandler = map.Handlers;
     private Timer _saveTimer;
     private Mapmode Mapper;
+    private readonly Lock _saveLock = new();
+
     public enum Mapmode
     {
         LoROM, HiROM, ExHiROM = 5
@@ -32,72 +35,79 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
     public void Reset(Snes snes)
     {
         var CpuMap = snes.CpuMap;
+        Array.Clear(CpuMap.Handlers);
+
+        CpuMap.Register(0x00, 0x3f, 0x2000, 0x21ff, Kind.Ppu);
+        CpuMap.Register(0x80, 0xbf, 0x2000, 0x21ff, Kind.Ppu);
+        CpuMap.Register(0x00, 0x3f, 0x4000, 0x42ff, Kind.IoReg);
+        CpuMap.Register(0x80, 0xbf, 0x4000, 0x42ff, Kind.IoReg);
+
+        CpuMap.Wram(0x00, 0x3f, 0x0000, 0x1fff);
+        CpuMap.Wram(0x80, 0xbf, 0x0000, 0x1fff);
+        CpuMap.Wram(0x7e, 0x7f, 0x0000, 0xffff);
+
         if (Mapper == Mapmode.LoROM)
         {
-            CpuMap.LoRom(0x00, 0x7d, 0x8000, 0xffff, Read, Write);
-            CpuMap.LoRom(0x80, 0xff, 0x8000, 0xffff, Read, Write);
+            CpuMap.LoRom(0x00, 0x7d, 0x8000, 0xffff, Rom.Length);
+            CpuMap.LoRom(0x80, 0xff, 0x8000, 0xffff, Rom.Length);
 
             if (Coprocessor != Gsu)
             {
-                CpuMap.Sram(0x70, 0x7d, 0x0000, 0x7fff, ReadSram, WriteSram);
-                CpuMap.Sram(0xf0, 0xff, 0x0000, 0x7fff, ReadSram, WriteSram);
+                CpuMap.Sram(0x70, 0x7d, 0x0000, 0x7fff);
+                CpuMap.Sram(0xf0, 0xff, 0x0000, 0x7fff);
             }
         }
         else
         {
             if (Map == 0x25)
             {
-                CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
-                CpuMap.HiRom(0x40, 0x7d, 0x0000, 0xffff, Read, Write, 0x400);
-                CpuMap.HiRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write, 0x400);
-                CpuMap.HiRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
+                CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Rom.Length);
+                CpuMap.HiRom(0x40, 0x7d, 0x0000, 0xffff, Rom.Length, 0x400);
+                CpuMap.HiRom(0x00, 0x3f, 0x8000, 0xffff, Rom.Length, 0x400);
+                CpuMap.HiRom(0x80, 0xbf, 0x8000, 0xffff, Rom.Length);
             }
             else
             {
-                CpuMap.HiRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
-                CpuMap.HiRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
-                CpuMap.HiRom(0x40, 0x7d, 0x0000, 0xffff, Read, Write);
-                CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
+                CpuMap.HiRom(0x00, 0x3f, 0x8000, 0xffff, Rom.Length);
+                CpuMap.HiRom(0x80, 0xbf, 0x8000, 0xffff, Rom.Length);
+                CpuMap.HiRom(0x40, 0x7d, 0x0000, 0xffff, Rom.Length);
+                CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Rom.Length);
             }
 
-            CpuMap.Sram(0x20, 0x3f, 0x6000, 0x7fff, ReadSram, WriteSram);
-            CpuMap.Sram(0x70, 0x7d, 0x6000, 0x7fff, ReadSram, WriteSram);
-            CpuMap.Sram(0xa0, 0xbf, 0x6000, 0x7fff, ReadSram, WriteSram);
+            CpuMap.Sram(0x20, 0x3f, 0x6000, 0x7fff);
+            CpuMap.Sram(0x70, 0x7d, 0x6000, 0x7fff);
+            CpuMap.Sram(0xa0, 0xbf, 0x6000, 0x7fff);
         }
 
         if (Coprocessor == Sa1)
         {
             var Sa1Map = snes.Sa1.Sa1Map;
-            var Cpu = snes.Cpu;
-            var Sa1 = snes.Sa1;
-            Sa1Map.LoRom(0x00, 0x7d, 0x8000, 0xffff, Read, Write);
-            Sa1Map.LoRom(0x80, 0xff, 0x8000, 0xffff, Read, Write);
+            Sa1Map.LoRom(0x00, 0x7d, 0x8000, 0xffff, Rom.Length);
+            Sa1Map.LoRom(0x80, 0xff, 0x8000, 0xffff, Rom.Length);
 
-            CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
-            CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
+            CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Rom.Length);
+            CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Rom.Length);
 
-            Sa1Map.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
-            CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Read, Write);
+            Sa1Map.HiRom(0xc0, 0xff, 0x0000, 0xffff, Rom.Length);
+            CpuMap.HiRom(0xc0, 0xff, 0x0000, 0xffff, Rom.Length);
 
-            CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, Sa1.ReadCpuBwRam, Sa1.WriteCpuBwRam);
-            CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, Sa1.ReadCpuBwRam, Sa1.WriteCpuBwRam);
-            Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff, Sa1.ReadSa1BwRam, Sa1.WriteSa1BwRam);
-            Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff, Sa1.ReadSa1BwRam, Sa1.WriteSa1BwRam);
+            CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff);
+            CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff);
+            Sa1Map.Sram(0x00, 0x3f, 0x6000, 0x7fff);
+            Sa1Map.Sram(0x80, 0xbf, 0x6000, 0x7fff);
         }
         else if (Coprocessor == Gsu)
         {
             var GsuMap = snes.Gsu.GsuMap;
-            GsuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
-            GsuMap.LoRom(0x80, 0xff, 0x8000, 0xffff, Read, Write);
+            GsuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Rom.Length);
+            GsuMap.LoRom(0x80, 0xff, 0x8000, 0xffff, Rom.Length);
 
-            CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Read, Write);
-            CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Read, Write);
+            CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Rom.Length);
+            CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Rom.Length);
 
-            CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadSram, WriteSram);
-            CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadSram, WriteSram);
+            CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff);
+            CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff);
         }
-
-
     }
 
     public int Read(int addr)
@@ -107,11 +117,6 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
         return Rom[a % Rom.Length];
     }
 
-    public static void Write(int addr, int value)
-    {
-
-    }
-
     public int ReadSram(int addr)
     {
         if (!SramEnabled || Sram == null)
@@ -119,12 +124,35 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
         return Sram[addr & (Sram.Length - 1)];
     }
 
-    public void WriteSram(int addr, int value)
+    public void SaveSram()
     {
-        if (!SramEnabled || Sram == null)
+        if (!SramEnabled || Sram == null || Sram.Length == 0)
             return;
-        Sram[addr & (Sram.Length - 1)] = (byte)value;
-        _saveTimer ??= new Timer(SaveSram, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
+        if (_saveTimer == null)
+            _saveTimer = new Timer(SaveSram, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        else
+            _saveTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+    }
+
+    private void SaveSram(object state)
+    {
+        if (!SramEnabled || Sram == null || Sram.Length == 0)
+            return;
+
+        lock (_saveLock)
+        {
+            try
+            {
+                var name = Path.GetFileNameWithoutExtension($"{Name}");
+                File.WriteAllBytes($"{SaveDirectory}/{name}.srm", Sram);
+            }
+            catch (IOException)
+            {
+                _saveTimer?.Dispose();
+                _saveTimer = null;
+            }
+        }
     }
 
     public int ReadBwRam(int addr) => Sram[addr & Sram.Length - 1];
@@ -146,19 +174,6 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
         }
     }
 
-    private void SaveSram(object state)
-    {
-        try
-        {
-            var name = Path.GetFileNameWithoutExtension($"{Name}");
-            File.WriteAllBytes($"{SaveDirectory}/{name}.srm", Sram);
-        }
-        catch (IOException)
-        {
-            _saveTimer?.Dispose();
-            _saveTimer = null;
-        }
-    }
 
     public bool LoadRom(string name)
     {
@@ -172,6 +187,7 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
     {
         int highscore = -1;
         Mmu = snes.Mmu;
+
         for (int i = 0; i < offsets.Length; i++)
         {
             int score = -1;
@@ -234,8 +250,8 @@ public sealed class SnesMapper(MemoryMap map) : ISaveState
                         {
                             Coprocessor = Gsu;
                             RamSize = 0x400 << rom[o + 0x7fbd];
-                            if (RamSize == 0)
-                                RamSize = 0x10000;
+                            if (Sram == null || Sram.Length < 0x10000)
+                                Sram = new byte[0x10000];
                         }
                         else
                             Sram = new byte[RamSize];

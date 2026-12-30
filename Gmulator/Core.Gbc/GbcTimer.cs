@@ -17,7 +17,7 @@ public class GbcTimer : ISaveState
 
     public GbcTimer(Gbc gbc)
     {
-        gbc.CpuMap.Set(0x00, 0x00, 0xff04, 0xff07, Read, Write, RamType.Register, 1);
+        
     }
 
     public int Read(int a) => a switch

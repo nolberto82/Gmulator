@@ -19,7 +19,7 @@ public class Square1 : BaseChannel, ISaveState
 
     public Square1(Gbc gbc)
     {
-        gbc.CpuMap.Set(0x00, 0x01, 0xff10, 0xff14, Read, Write, RamType.Register, 1);
+        
     }
 
     public int Read(int addr) => addr switch

@@ -11,7 +11,7 @@ public class Triangle : BaseChannel
 
     public Triangle(Nes nes)
     {
-        nes.CpuMap.Set(0x00, 0x00, 0x4008, 0x400b, a => 0xff, Write, RamType.Register, 1);
+        nes.CpuMap.Set(0x00, 0x00, 0x4008, 0x400b, RamType.Register, Kind.IoReg, 1);
     }
 
     public void Write(int addr, int value)
@@ -26,7 +26,7 @@ public class Triangle : BaseChannel
             case 0x4009:
                 break;
             case 0x400a:
-                Frequency = (ushort)(Frequency & 0x0700 | value);
+                Frequency = (ushort)(Frequency & 0x0700 | value & 0xff);
                 break;
             case 0x400b:
                 Frequency = (ushort)((Frequency & 0xff) | (value & 0x07) << 8);
@@ -52,7 +52,7 @@ public class Triangle : BaseChannel
         {
             if (LinearCounter > 0)
             {
-                if (Timer < 2 && Frequency == 0)
+                if (Frequency < 2)
                     return 7.5f;
                 return TriangleIndexes[Position];
             }

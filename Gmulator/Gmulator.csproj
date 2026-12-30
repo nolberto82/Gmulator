@@ -6,10 +6,12 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>disable</Nullable>
 		<PublishAot>False</PublishAot>
+		<OptimizationPreference>Speed</OptimizationPreference>
+		<IlcInstructionSet>avx2</IlcInstructionSet>
 		<InvariantGlobalization>true</InvariantGlobalization>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<ApplicationIcon>Assets\GBC_1.ico</ApplicationIcon>
-		<Configurations>Debug;Release;DeckDebug;DeckRelease</Configurations>
+		<Configurations>Debug;Release;DeckDebug;DeckRelease;DeckReleaseAot</Configurations>
 		<LangVersion>preview</LangVersion>
 	</PropertyGroup>
 
@@ -20,52 +22,72 @@
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
-	  <Optimize>True</Optimize>
+		<Optimize>True</Optimize>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='DeckRelease|AnyCPU'">
 		<DefineConstants>$(DefineConstants);DECKRELEASE</DefineConstants>
 		<Optimize>True</Optimize>
+		<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+		<AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+
+		<!-- Single-File Self-Contained Packaging -->
+		<PublishSingleFile>true</PublishSingleFile>
+		<SelfContained>true</SelfContained>
+		<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+		<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+
+		<!-- .NET 10 Full JIT + Dynamic PGO (No NativeAOT / No R2R) -->
+		<TieredCompilation>true</TieredCompilation>
+		<TieredPGO>true</TieredPGO>
+		<PublishReadyToRun>false</PublishReadyToRun>
+		<PublishAot>false</PublishAot>
+
+		<!-- Low-Latency GC & Clean Release Output -->
+		<ServerGarbageCollection>false</ServerGarbageCollection>
+		<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+		<DebugType>portable</DebugType>
+		<DebugSymbols>true</DebugSymbols>
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <Compile Remove="Core.Snes\Sa1\SnesCpu.Mode.cs" />
-	  <Compile Remove="Core.Snes\Sa1\SnesSa1Cpu.cs" />
-	  <Compile Remove="Core.Snes\SnesGui.cs" />
-	  <Compile Remove="Ui\GraphicsWindow.cs" />
+		<Compile Remove="Core.Snes\Sa1\SnesCpu.Mode.cs" />
+		<Compile Remove="Core.Snes\Sa1\SnesSa1Cpu.cs" />
+		<Compile Remove="Core.Snes\SnesGui.cs" />
+		<Compile Remove="Ui\GraphicsWindow.cs" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<Content Include="Assets\GBC_1.ico">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 	</ItemGroup>
 
 	<ItemGroup>
-	  <None Include="..\.editorconfig" Link=".editorconfig" />
-	  <None Include="Core.Snes\SnesCpu.Mode.cs" />
+		<None Include="..\.editorconfig" Link=".editorconfig" />
+		<None Include="Core.Snes\SnesCpu.Mode.cs" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="ImGui.NET" Version="1.91.6.1" />
 		<PackageReference Include="NLua" Version="1.7.9" />
-		<PackageReference Include="Raylib-cs" Version="8.0.0" />
+		<PackageReference Include="Raylib-cs" Version="8.1.0" />
 		<PackageReference Include="rlImgui-cs" Version="3.2.0" />
-		<PackageReference Include="System.IO.Hashing" Version="11.0.0-rc.3.26522.148" />
+		<PackageReference Include="System.IO.Hashing" Version="11.0.1" />
 	</ItemGroup>
 
 	<ItemGroup>
-	  <Reference Include="Raylib-cs">
-	    <HintPath>Raylib-cs.dll</HintPath>
-	  </Reference>
-	  <Reference Include="rlImGui">
-	    <HintPath>rlImGui.dll</HintPath>
-	  </Reference>
+		<Reference Include="Raylib-cs">
+			<HintPath>Raylib-cs.dll</HintPath>
+		</Reference>
+		<Reference Include="rlImGui">
+			<HintPath>rlImGui.dll</HintPath>
+		</Reference>
 	</ItemGroup>
 
 	<ItemGroup>
 		<None Update="Assets\buttons.ttf">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Assets\GBC_1.ico">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -74,22 +96,22 @@
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Assets\naga.ttf">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Assets\naga10.ttf">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Assets\PressStart2P.ttf">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Assets\Super Mario World (USA).lua">
-		  <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+			<CopyToOutputDirectory>Never</CopyToOutputDirectory>
 		</None>
 		<None Update="Rando\Smb3Levels.json">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Rando\Smb3Worlds.json">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>
 

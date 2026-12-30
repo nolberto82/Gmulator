@@ -17,25 +17,6 @@ internal class Input
         var newrightstickY = Raylib.GetGamepadAxisMovement(0, GamepadAxis.RightY);
         if (newrightstickY > -0.1f && newrightstickY < 0.1f) newrightstickY = 0.0f; //Deadzone
 
-        if (menu?.Opened == false)
-        {
-            if (emu.Console?.DbgState == DebugState.Paused)
-                emu.Console.DbgState = DebugState.Running;
-
-            if (Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2) && !emu.FastForward)
-            {
-                emu.FastForward = true;
-                Raylib.SetTargetFPS(0);
-                Raylib.ClearWindowState(ConfigFlags.VSyncHint);
-            }
-            else if (!Raylib.IsGamepadButtonDown(0, GamepadButton.RightTrigger2) && emu.FastForward)
-            {
-                emu.FastForward = false;
-                Raylib.SetTargetFPS(60);
-                Raylib.SetWindowState(ConfigFlags.VSyncHint);
-            }
-        }
-
         if (newrightstickY < 0 && OldRightThumbY == 0)
             emu.SaveState(0, 0);
         else if (newrightstickY > 0 && OldRightThumbY == 0)

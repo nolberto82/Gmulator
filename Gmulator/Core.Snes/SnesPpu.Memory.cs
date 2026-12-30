@@ -76,11 +76,18 @@ public sealed partial class SnesPpu
                 _ophctLatch = false;
                 _opvctLatch = false;
                 return (byte)(_stat78 & 0xff);
-            case >= 0x2140 and <= 0x217f: return (byte)Apu.ReadFromSpu(a);
+            case >= 0x2140 and <= 0x217f:
+                return (byte)Apu.ReadFromSpu(a & 3);
             case >= 0x2300 and <= 0x23ff:
-                value = Snes.Sa1?.ReadRegister(a) ?? 0;
-                return value;
-            case >= 0x3000 and <= 0x3fff:
+                if (_isSa1Enabled)
+                {
+                    if (a >= 0x2306 || (Cycles - (Sa1.Cycles << 1)) >= 64)
+                        Sa1.Step(Cycles);
+                    value = Sa1.ReadRegister(a);
+                    return value;
+                }
+                return 0;
+            case >= 0x3000 and <= 0x37ff:
                 value = (byte)(Snes.Sa1?.ReadIram(a) ?? 0);
                 return value;
         }
@@ -201,10 +208,10 @@ public sealed partial class SnesPpu
                 _vram[va] = (ushort)(_vram[va] & 0xff00 | value);
                 if (!_vramAddrMode)
                     _vramAddr += ppuaddrinc[_vramAddrIncrease];
-                if (_vramAddr == 0x7400)
-                { }
+#if !DECKRELEASE && !DECKRELEASEAOT
                 if (Snes.Debug)
-                    Snes.Mmu.WriteRamType((_vramAddr * 2) & 0xffff, value, RamType.Vram);
+                    Snes.Mmu.SetRamType((_vramAddr * 2) & 0xffff, value, RamType.Vram);
+#endif
                 break;
             }
             case 0x2119:
@@ -213,8 +220,10 @@ public sealed partial class SnesPpu
                 _vram[va] = (ushort)(_vram[va] & 0xff | value << 8);
                 if (_vramAddrMode)
                     _vramAddr += ppuaddrinc[_vramAddrIncrease];
+#if !DECKRELEASE && !DECKRELEASEAOT
                 if (Snes.Debug)
-                    Snes.Mmu.WriteRamType((_vramAddr * 2) & 0xffff, value, RamType.Vram);
+                    Snes.Mmu.SetRamType((_vramAddr * 2) & 0xffff, value, RamType.Vram);
+#endif
                 break;
             }
 
@@ -317,16 +326,26 @@ public sealed partial class SnesPpu
                 _hiResMode = (value & 0x08) != 0;
                 _extBgMode = (value & 0x10) != 0;
                 break;
-            case >= 0x2140 and <= 0x217f: Apu.WriteToSpu(addr & 0xff, value); break;
+            case >= 0x2140 and <= 0x217f:
+                Apu.WriteToSpu(addr & 3, value);
+                break;
             case 0x2180:
                 Snes.Mmu.WriteDma(value);
                 break;
             case <= 0x2183:
                 Snes.Mmu.UpdateWramAddress(addr, value);
                 break;
-            case >= 0x2200 and <= 0x22ff: Snes.Sa1?.WriteSnesRegister(addr, value); break;
+            case >= 0x2200 and <= 0x22ff:
+                if (_isSa1Enabled)
+                {
+                    Sa1.Step(Cycles);
+                    Sa1.WriteSnesRegister(addr, value);
+                }
+                break;
             case >= 0x3000 and <= 0x3fff:
-                Snes.Sa1?.WriteIram(addr, value);
+                if (_isSa1Enabled)
+                    Sa1.WriteIram(addr, value);
+
                 Snes.Gsu?.WriteIO(addr, value);
                 break;
         }

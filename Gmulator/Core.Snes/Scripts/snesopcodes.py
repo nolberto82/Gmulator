@@ -87,11 +87,11 @@ with open("../SnesOpcodes.cs", "w") as f:
     f.write("using System.Text.Json.Serialization;\n\n")
     f.write("namespace Gmulator.Core.Snes;\n")
     f.write("public partial class SnesCpu\n{\n")
-    f.write('''	public struct Opcode(string name, string oper, int id, int mode, bool imm, int size)
+    f.write('''	public struct Opcode(string name, string oper, Action<SnesCpu, int, byte> method, int mode, bool imm, int size)
     {
         public string Name = name;
         public string Oper = oper;
-        public int Id = id;
+        public Action<SnesCpu, int, byte> Action = method;
         public int Mode = mode;     
         public bool Immediate = imm;
         public int Size = size;
@@ -100,16 +100,17 @@ with open("../SnesOpcodes.cs", "w") as f:
     f.write("\n")
 
     opid = 0
-    f.write("\tpublic List<Opcode> Disasm = new();\n\n")
+    f.write("\tpublic List<Opcode> Disasm = [];\n\n")
     f.write("\tpublic void CreateOpcodes() \n\t{\n")
     for l in opcodes:
         f.write(
-            f'\t\tDisasm.Add(new("{l.op[:3].lower()}", "{l.id.lower()}", {l.op}, {l.modeid}, {str(l.imm).lower()}, {l.size})); //{opid:02X}\n')
+            f'\t\tDisasm.Add(new("{l.op[:3].lower()}", "{l.id.lower()}", {l.op.capitalize()}, {l.modeid}, {str(l.imm).lower()}, {l.size})); //{opid:02X}\n')
         opid += 1
 
     f.write("\t}\n\n\t//Opcodes\n")
-    for i, l in enumerate(oplist):
-        f.write(f"\tpublic const int {l.upper()} = 0x{i:02X};\n")
+    
+    # for i, l in enumerate(oplist):
+    #     f.write(f"\tpublic const int {l.upper()} = 0x{i:02X};\n")
 
     f.write("\n\t//AddrMode\n")
     for i, a in enumerate(adlist):

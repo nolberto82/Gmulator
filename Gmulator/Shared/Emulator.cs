@@ -20,7 +20,7 @@ public class Emulator
     public int Offset { get; set; }
     public Config Config { get; set; }
     public RenderTexture2D Screen { get; set; }
-    public Dictionary<(int, int), Cheat> Cheats { get; set; } = [];
+    public Dictionary<int, Cheat> Cheats { get; set; } = [];
     public Cheat Cheat { get; set; } = new();
     public LuaManager Lua { get; set; }
     public DebugWindow DebugWindow { get; set; }
@@ -36,6 +36,7 @@ public class Emulator
     public object StateLock { get; set; } = new object();
     public List<Breakpoint> Breakpoints { get; set; } = [];
     public int SystemType { get; set; }
+    public bool CheatsChanged { get; set; }
 
     public enum StateResult
     {
@@ -126,7 +127,6 @@ public class Emulator
 
             Notifications.Render(posx, (int)MenuHeight, (int)(texwidth * scale), Debug);
         }
-        Raylib.DrawFPS(width - 80, (int)(5 + MenuHeight));
     }
 
     public unsafe virtual void UpdateTexture(Texture2D texture, ReadOnlySpan<uint> buffer)
@@ -155,6 +155,11 @@ public class Emulator
     public void UpdateScreen(uint[] buffer) => UpdateTexture(Screen.Texture, buffer);
 
     public virtual void Input()
+    {
+
+    }
+
+    public virtual void RefreshCheatPages()
     {
 
     }
@@ -215,7 +220,7 @@ public class Emulator
         {
             var rc = rawcodes[0];
             var n = Cheats.Values.ToList().FindIndex(v => v.Address == rc.Address);
-            var res = Cheats.TryGetValue((rc.Address, rc.Address80), out var ch);
+            var res = Cheats.TryGetValue(rc.Address, out var ch);
             if (res)
             {
                 ch.Description = description;
@@ -227,8 +232,8 @@ public class Emulator
             {
                 foreach (var r in rawcodes)
                 {
-                    if (!Cheats.ContainsKey((r.Address, r.Address80)))
-                        Cheats.Add((r.Address, r.Address80), new(description, r.Address, r.Value, r.Compare, r.Type, true, string.Join("", codes.ToArray())));
+                    if (!Cheats.ContainsKey(r.Address))
+                        Cheats.Add(r.Address, new(description, r.Address, r.Value, r.Compare, r.Type, true, string.Join("", codes.ToArray())));
                 }
             }
         }
@@ -283,27 +288,26 @@ public class Emulator
 
                 foreach (var r in rawcodes)
                 {
-                    if (SystemType == SnesConsole)
-                        r.Address80 |= 0x800000;
-
-                    if (!Cheats.ContainsKey((r.Address, r.Address80)))
-                        Cheats.Add((r.Address, r.Address80), new(cht.Description, r.Address, r.Value, r.Compare, r.Type, enabledAll || r.Enabled, cht.Codes));
+                    if (!Cheats.ContainsKey(r.Address))
+                        Cheats.Add(r.Address, new(cht.Description, r.Address, r.Value, r.Compare, r.Type, enabledAll || r.Enabled, cht.Codes));
                 }
             }
+            CheatsChanged = true;
         }
-
-        //if (Cheats.Count > 0)
-        //    SaveCheats(name);
     }
 
     public virtual void SaveCheats(string filename)
     {
-        if (Cheats == null || filename == string.Empty) return;
+        if (Cheats == null || string.IsNullOrWhiteSpace(filename))
+            return;
+
         var cheats = Cheats.Values.DistinctBy(c => c.Description).ToList();
         var chtfile = Path.GetFullPath(@$"{CheatDirectory}/{Path.GetFileNameWithoutExtension(filename)}.cht");
+
         using var sw = new StreamWriter(new FileStream(chtfile, FileMode.Create, FileAccess.Write, FileShare.Write));
-        sw.Write($"cheats = {cheats.Count}\n");
-        sw.Write("\n");
+        sw.WriteLine($"cheats = {cheats.Count})");
+        sw.WriteLine();
+
         for (int i = 0; i < cheats.Count; i++)
         {
             Cheat cht = cheats[i];
@@ -313,8 +317,9 @@ public class Emulator
             sw.Write($"cheat{i}_desc = \"{cht.Description}\"\n");
             sw.Write($"cheat{i}_code = \"{codes}\"\n");
             sw.Write($"cheat{i}_enable = \"{cht.Enabled.ToString().ToLower()}\"\n");
-            sw.Write("\n");
+            sw.WriteLine();
         }
+        CheatsChanged = true;
     }
 
     public string GetSaveStateName(int slot)
@@ -324,65 +329,60 @@ public class Emulator
 
     public virtual void SaveState(int slot, StateResult res)
     {
-        switch (res)
+        string message = res switch
         {
-            case StateResult.Success:
-                Notifications.Init($"State {slot} Saved Successfully");
-                break;
-            case StateResult.Failed:
-                Notifications.Init($"Error Saving Save State {slot}");
-                break;
-        }
+            StateResult.Success => $"State {slot} Saved Successfully",
+            StateResult.Failed => $"Error Saving Save State {slot}",
+            _ => $"Save State {slot} Unknown Error"
+        };
+
+        Notifications.Init(message);
     }
 
     public virtual void LoadState(int slot, StateResult res)
     {
-        switch (res)
+        string message = res switch
         {
-            case StateResult.Success:
-                Notifications.Init($"State {slot} Loaded Successfully");
-                break;
-            case StateResult.Failed:
-                Notifications.Init($"Save State {slot} Doesn't Exist");
-                break;
-            case StateResult.Mismatch:
-                Notifications.Init($"Save State {slot} Version Mismatch");
-                break;
-        }
+            StateResult.Success => $"State {slot} Loaded Successfully",
+            StateResult.Failed => $"Save State {slot} Doesn't Exist",
+            StateResult.Mismatch => $"Save State {slot} Version Mismatch",
+            _ => $"Save State {slot} Unknown Error"
+        };
+
+        Notifications.Init(message);
     }
 
     public virtual void LoadBreakpoints(string name)
     {
         Breakpoints.Clear();
+
+        if (string.IsNullOrWhiteSpace(name))
+            return;
+
         var file = @$"{DebugDirectory}/{Path.GetFileNameWithoutExtension(name)}.json";
-        if (File.Exists(file))
-        {
-            var res = JsonSerializer.Deserialize<List<Breakpoint>>(File.ReadAllText(file), GEmuJsonContext.Default.Options);
-            foreach (var bp in res)
-            {
-                Breakpoints.Add(bp);
-            }
-        }
+
+        if (!File.Exists(file))
+            return;
+
+        var res = JsonSerializer.Deserialize(File.ReadAllText(file), GEmuJsonContext.Default.ListBreakpoint);
+
+        if (res == null)
+            return;
+
+        foreach (var bp in res)
+            Breakpoints.Add(bp);
     }
 
     public virtual void SaveBreakpoints(string name)
     {
-        if (!Directory.Exists(DebugDirectory)) return;
-        if (name == null || name == "") return;
+        if (string.IsNullOrWhiteSpace(name) || !Directory.Exists(DebugDirectory))
+            return;
+
         var bps = Breakpoints.DistinctBy(c => c.Addr).ToList();
-        var file = @$"{DebugDirectory}/{Path.GetFileNameWithoutExtension(name)}.json";
-        var json = JsonSerializer.Serialize(bps, GEmuJsonContext.Default.Options);
+        var filename = $"{Path.GetFileNameWithoutExtension(name)}.json";
+        var file = Path.Combine(DebugDirectory, filename);
+
+        var json = JsonSerializer.Serialize(bps, GEmuJsonContext.Default.IEnumerableBreakpoint);
         File.WriteAllText(file, json);
     }
-}
-
-public class MemoryHandler(int mask, ReadDel read, WriteDel write, RamType type)
-{
-    public int Offset { get; set; }
-    public int Mask { get; set; } = mask;
-    public byte[] Ram { get; set; }
-    public ReadDel Read { get; set; } = read;
-    public WriteDel Write { get; set; } = write;
-    public RamType Type { get; set; } = type;
-    public Func<int, int> ReadByte { get; set; }
 }

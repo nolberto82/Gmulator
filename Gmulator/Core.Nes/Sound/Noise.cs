@@ -9,7 +9,7 @@ public class Noise : BaseChannel
 
     public Noise(Nes nes)
     {
-        nes.CpuMap.Set(0x00, 0x00, 0x400c, 0x400f, a => 0xff, Write, RamType.Register, 1);
+        nes.CpuMap.Set(0x00, 0x00, 0x400c, 0x400f, RamType.Register, Kind.IoReg, 1);
     }
 
     public void Write(int addr, int value)

@@ -7,9 +7,8 @@ namespace Gmulator.Shared;
 public class Config
 {
     public string WorkingDir { get; set; } = "C:";
-    public int Volume { get; set; } = 2;
+    public int Volume { get; set; } = 25;
     public int FrameSkip { get; set; } = 1;
-    [JsonIgnore]
     public int RotateAB { get; set; }
 
     private readonly string _gameName;
@@ -35,7 +34,7 @@ public class Config
         var file = @$"{ConfigDirectory}/Settings.json";
         if (File.Exists(file))
         {
-            var res = JsonSerializer.Deserialize<List<Config>>(File.ReadAllText(file), GEmuJsonContext.Default.Options);
+            var res = JsonSerializer.Deserialize(File.ReadAllText(file), GEmuJsonContext.Default.ListConfig);
             if (res != null && res.Count > 0)
             {
                 Audio.SetVolume(res[0].Volume);
@@ -50,10 +49,13 @@ public class Config
         if (File.Exists(file))
         {
             var json = File.ReadAllText(file);
-            var res = JsonSerializer.Deserialize<Dictionary<string, object>>(json);
-            if (res != null && res.Count > 0)
-                RotateAB = Convert.ToInt32($"{res["AB"]}");
-            SetRotateAB(RotateAB);
+            var res = JsonSerializer.Deserialize(json, GEmuJsonContext.Default.GameConfig);
+            if (res != null)
+            {
+                RotateAB = res.AB;
+                SetRotateAB(RotateAB);
+            }
+
         }
     }
 
@@ -61,13 +63,16 @@ public class Config
     {
         List<Config> config = [new(WorkingDir, Volume, FrameSkip)];
         var file = @$"{ConfigDirectory}/Settings.json";
-        var json = JsonSerializer.Serialize(config, GEmuJsonContext.Default.Options);
+        var json = JsonSerializer.Serialize(config, GEmuJsonContext.Default.ListConfig);
         File.WriteAllText(file, json);
+
+        if (string.IsNullOrEmpty(name))
+            return;
 
         if (name == null || name == string.Empty) return;
         file = @$"{ConfigDirectory}/{Path.GetFileNameWithoutExtension(name)}.json";
-        var data = new { AB = RotateAB };
-        json = JsonSerializer.Serialize(data);
+        var data = new GameConfig(RotateAB);
+        json = JsonSerializer.Serialize(data, GEmuJsonContext.Default.GameConfig);
         File.WriteAllText(file, json);
     }
 

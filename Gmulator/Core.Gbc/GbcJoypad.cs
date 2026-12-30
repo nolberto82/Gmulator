@@ -19,11 +19,11 @@ public class GbcJoypad
     public GbcJoypad(Gbc gbc)
     {
         _buttons = new bool[8];
-        gbc.CpuMap.Set(0x00, 0x00, 0xff00, 0xff00, Read00, Write00, RamType.Register, 1);
+        gbc.CpuMap.Set(0x00, 0x00, 0xff00, 0xff00,RamType.Register, Kind.IoReg, 1);
     }
 
-    private int Read00(int a) => Status;
-    private void Write00(int a, int v) => Status = v;
+    public int Read00() => Status;
+    public void Write00(int value) => Status = value;
 
     private int _status;
     public int Status

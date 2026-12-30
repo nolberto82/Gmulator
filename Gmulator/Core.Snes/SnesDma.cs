@@ -1,8 +1,11 @@
 ﻿using Gmulator.Interfaces;
+using System.Reflection.Metadata;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.X86;
 
 namespace Gmulator.Core.Snes;
 
-public sealed class SnesDma(Snes snes) : ISaveState
+public sealed class SnesDma(Snes Snes) : ISaveState
 {
     private const int MaxChannels = 8;
     private readonly bool[] Enabled = new bool[MaxChannels];
@@ -24,9 +27,7 @@ public sealed class SnesDma(Snes snes) : ISaveState
     private readonly bool[] Repeat = new bool[MaxChannels];
     private readonly bool[] TransferEnabled = new bool[MaxChannels];
 
-    private readonly Action Idle8 = snes.Cpu.Idle8;
-
-    private readonly Snes Snes = snes;
+    private readonly Snes Snes = Snes;
 
     public void Reset()
     {
@@ -50,72 +51,104 @@ public sealed class SnesDma(Snes snes) : ISaveState
         Array.Fill(TransferEnabled, false);
     }
 
-    public Func<int, int> ReadCpu = snes.ReadMemory;
-    public Action<int, int> WriteCpu = snes.WriteMemory;
-    private bool DmaEnabled;
     private int DmaState;
     public readonly byte[] Max = [1, 2, 2, 4, 4, 4, 2, 4];
-    private readonly byte[][] Offsets =
+    private readonly byte[] Offsets =
     [
-        [0,0,0,0],[0,1,0,1],[0,0,0,0],[0,0,1,1],
-        [0,1,2,3],[0,1,0,1],[0,0,0,0],[0,0,1,1]
+        0, 0, 0, 0, // mode 0
+        0, 1, 0, 1, // mode 1
+        0, 0, 0, 0, // mode 2
+        0, 0, 1, 1, // mode 3
+        0, 1, 2, 3, // mode 4
+        0, 1, 0, 1, // mode 5
+        0, 0, 0, 0, // mode 6
+        0, 0, 1, 1  // mode 7
     ];
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ReadByte(int addr)
+    {
+        int value = Snes.Mmu.ReadByte(addr);
+        if (Snes.Debug)
+            Snes.Debugger.Watchpoint(addr, value, CpuType.Snes, false);
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteByte(int addr, int value)
+    {
+        Snes.Mmu.WriteByte(addr, value);
+        if (Snes.Debug)
+            Snes.Debugger.Watchpoint(addr, value, CpuType.Snes, false);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Transfer(int src, int mode, int count, int c)
     {
-        var isfixed = Step[c] == 1 || Step[c] == 3;
-        int offset = Offsets[mode & 7][count];
+        int step = Step[c];
+        int offset = Offsets[mode | count];
+        int bAddr = 0x2100 | ((BAddress[c] + offset) & 0xff);
 
         if (!Direction[c])
-        {
-            WriteCpu(0x2100 | (BAddress[c] + offset), ReadCpu(src));
-        }
+            WriteByte(bAddr, ReadByte(src));
         else
-        {
-            int offset2 = Offsets[Mode[c] & 7][count];
-            WriteCpu(src, ReadCpu(0x2100 | (BAddress[c] + offset2)));
-        }
+            WriteByte(src, ReadByte(bAddr));
 
-        return isfixed;
+        return step == 1 || step == 3;
     }
 
     public void HandleDma()
     {
-        if (!DmaEnabled) return;
+        if (!Snes.DmaEnabled) return;
         if (DmaState == 1)
         {
             DmaState = 2;
             return;
         }
 
-        Idle8();
+        var ppu = Snes.Ppu;
+
         for (int i = 0; i < MaxChannels; i++)
         {
-            if (Enabled[i])
+            if (!Enabled[i])
+                continue;
+
+            ppu.FlushCycles();
+
+            if (HdmaEnabled[i])
             {
-                if (HdmaEnabled[i])
+                HandleHdma();
+                break;
+            }
+
+            int bank = ABank[i];
+            int bankShifted = bank << 16;
+            ushort addr = AAddress[i];
+            int step = Step[i];
+            int modeBase = (Mode[i] & 7) << 2;
+            int remaining = Size[i] == 0 ? 0x10000 : Size[i];
+            int count = 0;
+
+            do
+            {
+                if (!Transfer(bankShifted | addr, modeBase, count, i))
                 {
-                    HandleHdma();
-                    break;
+                    if (step == 0)
+                        addr++;
+                    else if (step == 2)
+                        addr--;
                 }
 
-                int count = 0;
-                do
-                {
-                    if (!Transfer(ABank[i] << 16 | AAddress[i], Mode[i], count, i))
-                    {
-                        if (Step[i] == 0)
-                            AAddress[i]++;
-                        else if (Step[i] == 2)
-                            AAddress[i]--;
-                    }
-                    Size[i]--;
-                    count = (count + 1) & 3;
-                } while (Size[i] != 0);
-                Enabled[i] = false;
-            }
+                remaining--;
+                count = (count + 1) & 3;
+            } while (remaining != 0);
+
+            Enabled[i] = false;
+            AAddress[i] = addr;
+            Size[i] = 0;
         }
-        DmaEnabled = false;
+
+        Snes.DmaEnabled = false;
         DmaState = 0;
     }
 
@@ -126,39 +159,48 @@ public sealed class SnesDma(Snes snes) : ISaveState
             if (HdmaEnabled[i] && !Completed[i])
             {
                 Enabled[i] = false;
+                int aBank = ABank[i];
+                int hBank = HBank[i];
+                int aBankShifted = aBank << 16;
+                int hBankShifted = hBank << 16;
+                ushort size = Size[i];
+                ushort hAddr = HAddress[i];
+                bool indirect = Indirect[i];
+                int modeBase = (Mode[i] & 7) << 2;
+                int max = Max[Mode[i] & 7];
+
                 if (TransferEnabled[i])
                 {
-                    int max = Max[Mode[i] & 7];
-                    if (Indirect[i])
+                    if (indirect)
                     {
                         for (int count = 0; count < max; count++)
                         {
-                            Transfer(HBank[i] << 16 | Size[i], Mode[i], count, i);
-                            Size[i]++;
+                            Transfer(hBankShifted | size++, modeBase, count, i);
                         }
+                        Size[i] = size;
                     }
                     else
                     {
                         for (int count = 0; count < max; count++)
                         {
-                            Transfer(ABank[i] << 16 | HAddress[i], Mode[i], count, i);
-                            HAddress[i]++;
+                            Transfer(aBankShifted | hAddr++, modeBase, count, i);
                         }
                     }
+
                 }
 
                 HCounter[i]--;
                 TransferEnabled[i] = (HCounter[i] & 0x80) != 0;
                 if ((HCounter[i] & 0x7f) == 0)
                 {
-                    int v = ReadCpu(ABank[i] << 16 | HAddress[i]++);
-                    HCounter[i] = v;
-                    Repeat[i] = (v & 0x80) != 0;
-                    var bank = ABank[i] << 16;
-                    if (Indirect[i])
+                    int value = ReadByte(aBankShifted | hAddr++);
+                    HCounter[i] = value;
+                    Repeat[i] = (value & 0x80) != 0;
+
+                    if (indirect)
                     {
-                        int low = ReadCpu(bank | HAddress[i]++);
-                        int high = ReadCpu(bank | HAddress[i]++);
+                        int low = ReadByte(aBankShifted | hAddr++);
+                        int high = ReadByte(aBankShifted | hAddr++);
                         Size[i] = (ushort)(low | (high << 8));
                     }
 
@@ -166,6 +208,7 @@ public sealed class SnesDma(Snes snes) : ISaveState
                     if (HCounter[i] == 0)
                         Completed[i] = true;
                 }
+                HAddress[i] = hAddr;
             }
         }
     }
@@ -177,15 +220,15 @@ public sealed class SnesDma(Snes snes) : ISaveState
             if (HdmaEnabled[i])
             {
                 HAddress[i] = AAddress[i];
-                int v = ReadCpu(ABank[i] << 16 | HAddress[i]);
+                int v = ReadByte(ABank[i] << 16 | HAddress[i]);
                 HAddress[i]++;
                 HCounter[i] = v;
                 Repeat[i] = (v & 0x80) != 0;
                 if (Indirect[i])
                 {
                     int addr = ABank[i] << 16 | HAddress[i];
-                    int low = ReadCpu(addr);
-                    int high = ReadCpu(addr + 1);
+                    int low = ReadByte(addr);
+                    int high = ReadByte(addr + 1);
                     Size[i] = (ushort)(low | (high << 8));
                     HAddress[i] += 2;
                 }
@@ -220,48 +263,51 @@ public sealed class SnesDma(Snes snes) : ISaveState
         return 0;
     }
 
-    public void WriteDma(int a, int v)
+    public void WriteDma(int addr, int value)
     {
-        switch (a & 0xffff)
+        switch (addr & 0xffff)
         {
             case 0x420b:
-                DmaEnabled = v != 0;
-                DmaState = DmaEnabled ? 1 : 0;
-                for (int i = 0; i < 8; i++)
-                    Enabled[i] = ((v >> i) & 1) != 0;
+                if (value != 0)
+                {
+                    Snes.DmaEnabled = true;
+                    DmaState =1;
+                    for (int i = 0; i < 8; i++)
+                        Enabled[i] = ((value >> i) & 1) != 0;
+                }
                 return;
             case 0x420c:
                 for (int i = 0; i < MaxChannels; i++)
-                    HdmaEnabled[i] = ((v >> i) & 1) != 0;
+                    HdmaEnabled[i] = ((value >> i) & 1) != 0;
                 return;
         }
     }
 
-    public void Write(int a, int v)
+    public void Write(int addr, int value)
     {
-        var i = (a & 0xf0) / 0x10;
+        var i = (addr & 0xf0) / 0x10;
 
-        switch (a & 0x0f)
+        switch (addr & 0x0f)
         {
             case 0x00:
-                Direction[i] = (v & 0x80) != 0;
-                Indirect[i] = (v & 0x40) != 0;
-                Step[i] = (v >> 3) & 3;
-                Mode[i] = v & 7;
+                Direction[i] = (value & 0x80) != 0;
+                Indirect[i] = (value & 0x40) != 0;
+                Step[i] = (value >> 3) & 3;
+                Mode[i] = value & 7;
                 RamAddress[i] = Snes.Mmu.RamAddr;
                 break;
-            case 0x01: BAddress[i] = (ushort)v; break;
-            case 0x02: AAddress[i] = (ushort)((AAddress[i] & 0xff00) | v); break;
-            case 0x03: AAddress[i] = (ushort)((AAddress[i] & 0x00ff) | v << 8); break;
-            case 0x04: ABank[i] = (byte)v; break;
-            case 0x05: Size[i] = (ushort)((Size[i] & 0xff00) | v); break;
-            case 0x06: Size[i] = (ushort)((Size[i] & 0x00ff) | v << 8); break;
-            case 0x07: HBank[i] = (byte)v; break;
-            case 0x08: HAddress[i] = (ushort)((HAddress[i] & 0xff00) | v); break;
-            case 0x09: HAddress[i] = (ushort)((HAddress[i] & 0x00ff) | v << 8); break;
+            case 0x01: BAddress[i] = (ushort)value; break;
+            case 0x02: AAddress[i] = (ushort)((AAddress[i] & 0xff00) | value); break;
+            case 0x03: AAddress[i] = (ushort)((AAddress[i] & 0x00ff) | value << 8); break;
+            case 0x04: ABank[i] = (byte)value; break;
+            case 0x05: Size[i] = (ushort)((Size[i] & 0xff00) | value); break;
+            case 0x06: Size[i] = (ushort)((Size[i] & 0x00ff) | value << 8); break;
+            case 0x07: HBank[i] = (byte)value; break;
+            case 0x08: HAddress[i] = (ushort)((HAddress[i] & 0xff00) | value); break;
+            case 0x09: HAddress[i] = (ushort)((HAddress[i] & 0x00ff) | value << 8); break;
             case 0x0a:
-                HCounter[i] = v;
-                Repeat[i] = (v & 0x80) != 0;
+                HCounter[i] = value;
+                Repeat[i] = (value & 0x80) != 0;
                 break;
         }
     }

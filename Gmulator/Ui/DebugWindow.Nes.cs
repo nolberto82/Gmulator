@@ -5,7 +5,8 @@ using ImGuiNET;
 
 namespace Gmulator.Ui
 {
-    internal class NesDebugWindow : DebugWindow
+    internal class NesDebugWindow : DebugWindow<Nes>
+
     {
         private readonly Nes Nes;
         private readonly NesLogger Logger;
@@ -53,7 +54,7 @@ namespace Gmulator.Ui
             base.Draw(texture, menuheight);
             base.DrawDebugger(Nes.Cpu.PC, Logger.Logging, CpuType.Nes);
             DrawCartInfo(Nes.Mapper.GetInfo());
-            base.DrawRegisters();
+            DrawRegisters();
             DrawMemory();
             DrawMapperBanks();
         }
@@ -66,6 +67,29 @@ namespace Gmulator.Ui
         public override void DrawCartInfo(Dictionary<string, string> info) => base.DrawCartInfo(info);
 
         public override void DrawMemory() => base.DrawMemory();
+
+        public override void DrawRegisters()
+        {
+            ImGui.Begin("IO Registers", NoScrollFlags);
+            {
+                ImGui.BeginTabBar("##ioregtab");
+
+                if (ImGui.BeginTabItem("Ppu"))
+                {
+                    DrawIORegisters(Console.Ppu.GetState());
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("Apu"))
+                {
+                    DrawIORegisters(Console.Apu.GetState());
+                    ImGui.EndTabItem();
+                }
+
+                ImGui.EndTabBar();
+                ImGui.End();
+            }
+        }
 
         public override void AddBreakpoint(int addr, BpType type, RamType ramType, CpuType cpuType, int index, string access, int condition, bool write) =>
             base.AddBreakpoint(addr, type, ramType, cpuType, index, access, condition, write);
@@ -104,25 +128,31 @@ namespace Gmulator.Ui
         {
             if (GetPrg == null || GetChr == null) return;
             ImGui.Begin("Banks");
+
+            ImGui.BeginGroup();
             ImGui.SeparatorText("Prg");
             var Prg = GetPrg();
             for (int i = 0; i < Prg?.Length; i++)
             {
                 ImGui.Text($"{i:X2}"); ImGui.SameLine();
                 ImGui.TextColored(GREEN, $"{Prg[i]:X2}");
-                if ((i + 1) % 2 != 0)
+                if ((i + 1) % 4 != 0)
                     ImGui.SameLine();
             }
+            ImGui.EndGroup();
 
+            ImGui.BeginGroup();
             ImGui.SeparatorText("Chr");
             var Chr = GetChr();
             for (int i = 0; i < Chr?.Length; i++)
             {
                 ImGui.Text($"{i:X2}"); ImGui.SameLine();
                 ImGui.TextColored(GREEN, $"{Chr[i]:X2}");
-                if ((i + 1) % 2 != 0)
+                if ((i + 1) % 4 != 0)
                     ImGui.SameLine();
             }
+            ImGui.EndGroup();
+
             ImGui.End();
         }
     }

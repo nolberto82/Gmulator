@@ -23,7 +23,7 @@ public class Dmc : BaseChannel
 
     public Dmc(Nes nes)
     {
-        nes.CpuMap.Set(0x00, 0x00, 0x4010, 0x4013, a => 0xff, Write, RamType.Register, 1);
+        nes.CpuMap.Set(0x00, 0x00, 0x4010, 0x4013, RamType.Register, Kind.IoReg, 1);
     }
 
     public void Write(int addr, int value)
@@ -81,13 +81,10 @@ public class Dmc : BaseChannel
                 if (++AddrValue > 0xffff)
                     AddrValue = 0x8000;
 
-                if (LengthValue == 0)
+                if (--LengthValue == 0 && Loop)
                 {
-                    if (Loop)
-                        Reload();
+                    Reload();
                 }
-                else
-                    LengthValue--;
             }
 
             if (Timer == 0)
@@ -96,8 +93,11 @@ public class Dmc : BaseChannel
 
                 if (OutputBits > 0)
                 {
-                    if ((OutputShift & 1) == 1 && OutputLevel < 0x7e)
-                        OutputLevel += 2;
+                    if ((OutputShift & 1) == 1)
+                    {
+                        if (OutputLevel <= 125)
+                            OutputLevel += 2;
+                    }
                     else
                     {
                         if (OutputLevel > 0x01)
@@ -108,7 +108,9 @@ public class Dmc : BaseChannel
                 }
             }
             else
+            {
                 Timer--;
+            }
         }
     }
 

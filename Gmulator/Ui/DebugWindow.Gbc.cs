@@ -5,7 +5,7 @@ using ImGuiNET;
 
 namespace Gmulator.Ui
 {
-    internal class GbcDebugWindow : DebugWindow
+    internal class GbcDebugWindow : DebugWindow<Gbc>
     {
         private readonly Gbc Gbc;
         private new readonly GbcCpu Cpu;
@@ -24,8 +24,8 @@ namespace Gmulator.Ui
                 new("Work", mmu.ReadWram, mmu.WriteWram, 0x0000, 0x8000, 4, BpType.WramWrite | BpType.WramRead, RamType.Wram),
                 new("Save", mmu.ReadSram, null,0x0000, mapper.Sram.Length, 4, BpType.WramWrite | BpType.WramRead, RamType.Sram),
                 new("Video", mmu.ReadVram, mmu.WriteVramBank, 0x0000, 0x4000, 4, BpType.VramWrite | BpType.VramRead, RamType.Vram),
-                new("Sprite", mmu.ReadOam, null, 0x0000, 0x100, 2, BpType.WramWrite | BpType.WramRead, RamType.Wram),
-                new("IO", mmu.ReadIo, mmu.WriteIo,0x0000, 0x80, 2, BpType.WramWrite | BpType.WramRead, RamType.Register),
+                new("Sprite", mmu.ReadOam, null, 0x0000, 0xa0, 2, BpType.WramWrite | BpType.WramRead, RamType.Wram),
+                new("IO", mmu.ReadByte, mmu.WriteByte,0xff00, 0x80, 2, BpType.WramWrite | BpType.WramRead, RamType.Register),
                 new("Hram", mmu.ReadHram, mmu.WriteHram,0x0000, 0x80, 2, BpType.WramWrite | BpType.WramRead, RamType.Wram),
                 new("Rom", mapper.ReadRom, null, 0x0000, mapper.Rom.Length, 6, BpType.WramWrite | BpType.WramRead, RamType.Rom),
             ];
@@ -46,12 +46,10 @@ namespace Gmulator.Ui
         {
             base.Draw(texture, menuheight);
             base.DrawDebugger(Cpu.PC, Gbc.Logger.Logging, CpuType.Gbc);
-            base.DrawRegisters();
+            DrawRegisters();
             DrawCartInfo(Gbc.Mapper.GetInfo());
             DrawMemory();
 
-            //ImGui.SetNextWindowPos(new(470, 272));
-            //ImGui.SetNextWindowSize(new(405, 405));
             ImGui.Begin("Audio");
             {
                 ImGui.Checkbox("Square 1", ref Gbc.Apu.Square1.Play);
@@ -70,6 +68,30 @@ namespace Gmulator.Ui
         public override void DrawCartInfo(Dictionary<string, string> info) => base.DrawCartInfo(info);
 
         public override void DrawMemory() => base.DrawMemory();
+
+        public override void DrawRegisters()
+        {
+            ImGui.Begin("IO Registers", NoScrollFlags);
+            {
+                ImGui.BeginTabBar("##ioregtab");
+
+                if (ImGui.BeginTabItem("Ppu"))
+                {
+                    DrawIORegisters(Console.Ppu.GetState());
+                    DrawIORegisters(Console.Cpu.GetInterruptState());
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("Apu"))
+                {
+                    DrawIORegisters(Console.Apu.GetState());
+                    ImGui.EndTabItem();
+                }
+
+                ImGui.EndTabBar();
+                ImGui.End();
+            }
+        }
 
         public override void AddBreakpoint(int a, BpType type, RamType ramType, CpuType cpuType, int index, string access, int condition, bool write) => base.AddBreakpoint(a, type, ramType, cpuType, index, access, condition, write);
 

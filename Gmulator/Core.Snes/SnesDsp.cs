@@ -1,12 +1,14 @@
 ﻿using Gmulator.Interfaces;
+using System.Runtime.CompilerServices;
 
 namespace Gmulator.Core.Snes;
 
 public sealed class SnesDsp : ISaveState
 {
-    public float[] SamplesL { get; private set; }
-    public float[] SamplesR { get; private set; }
-    public int SampleOffset { get; set; }
+    private float[] _samplesL;
+    private float[] _samplesR;
+    private readonly float[] _resampledBuffer = new float[735 * 2];
+    private int _sampleOffset;
 
     private SnesApu Apu;
 
@@ -49,6 +51,10 @@ public sealed class SnesDsp : ISaveState
     private int[] _sampleOut;
 
     private int _dirPage;
+    public bool SkipAudio;
+    public bool WindowResized;
+    private readonly float[] _outputBuffer = new float[735 * 2];
+
     public void Reset()
     {
         _ram = new byte[0x80];
@@ -58,9 +64,9 @@ public sealed class SnesDsp : ISaveState
         for (var i = 0; i < 8; i++)
             _rateNums[i * 5 + 3] = 1;
 
-        SamplesL = new float[534];
-        SamplesR = new float[534];
-        SampleOffset = 0;
+        _samplesL = new float[534];
+        _samplesR = new float[534];
+        _sampleOffset = 0;
 
         _pitch = new int[8];
         _counter = new int[8];
@@ -95,8 +101,24 @@ public sealed class SnesDsp : ISaveState
 
     public void SetSnes(Snes snes) => Apu = snes.Apu;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearSamples() => _sampleOffset = 0;
+
     public void Cycle()
     {
+        if (SkipAudio)
+        {
+            CycleChannel(0);
+            CycleChannel(1);
+            CycleChannel(2);
+            CycleChannel(3);
+            CycleChannel(4);
+            CycleChannel(5);
+            CycleChannel(6);
+            CycleChannel(7);
+            return;
+        }
+
         var totalL = 0;
         var totalR = 0;
         for (var i = 0; i < 8; i++)
@@ -112,7 +134,7 @@ public sealed class SnesDsp : ISaveState
         totalL = totalL < -0x8000 ? -0x8000 : totalL > 0x7fff ? 0x7fff : totalL;
         totalR = totalR < -0x8000 ? -0x8000 : totalR > 0x7fff ? 0x7fff : totalR;
 
-        if (_mute || Raylib.IsWindowResized())
+        if (_mute)
         {
             totalL = 0;
             totalR = 0;
@@ -120,12 +142,12 @@ public sealed class SnesDsp : ISaveState
 
         HandleNoise();
 
-        SamplesL[SampleOffset] = (float)totalL / 0x8000;
-        SamplesR[SampleOffset] = (float)totalR / 0x8000;
+        _samplesL[_sampleOffset] = (float)totalL / 0x8000;
+        _samplesR[_sampleOffset] = (float)totalR / 0x8000;
 
-        SampleOffset++;
-        if (SampleOffset >= 533)
-            SampleOffset = 533;
+        _sampleOffset++;
+        if (_sampleOffset >= 533)
+            _sampleOffset = 533;
     }
 
     public byte Read(int adr) => _ram[adr & 0x7f];
@@ -261,68 +283,85 @@ public sealed class SnesDsp : ISaveState
 
     private void DecodeBrr(int ch)
     {
-        _decodeBuffer[ch * 19] = _decodeBuffer[ch * 19 + 16];
-        _decodeBuffer[ch * 19 + 1] = _decodeBuffer[ch * 19 + 17];
-        _decodeBuffer[ch * 19 + 2] = _decodeBuffer[ch * 19 + 18];
-        if (_prevFlags[ch] == 1 || _prevFlags[ch] == 3)
+        int prevFlags = _prevFlags[ch];
+        if (prevFlags == 1 || prevFlags == 3)
         {
             int sampleAdr = (_dirPage << 8) + _srcn[ch] * 4;
-            int loopAdr = Apu.Ram[(sampleAdr + 2) & 0xffff];
-            loopAdr |= Apu.Ram[(sampleAdr + 3) & 0xffff] << 8;
+            int loopAdr = Apu.Ram[(sampleAdr + 2) & 0xffff] | (Apu.Ram[(sampleAdr + 3) & 0xffff] << 8);
             _decodeOffset[ch] = loopAdr;
-            if (_prevFlags[ch] == 1)
+            if (prevFlags == 1)
             {
                 _gain[ch] = 0;
                 _adsrState[ch] = 3;
             }
             _ram[0x7c] |= (byte)(1 << ch);
         }
-        byte header = Apu.Ram[_decodeOffset[ch]++];
-        _decodeOffset[ch] &= 0xffff;
+
+        int offset = _decodeOffset[ch];
+        byte header = Apu.Ram[offset];
+        _prevFlags[ch] = header & 0x3;
+
+        // During fast-forward skipped frames, skip all 16 BRR nibble/filter calculations
+        // and jump straight past the 9-byte BRR block!
+        if (SkipAudio)
+        {
+            _decodeOffset[ch] = (offset + 9) & 0xffff;
+            return;
+        }
+
+        offset = (offset + 1) & 0xffff;
+        int baseIdx = ch * 19;
+        _decodeBuffer[baseIdx] = _decodeBuffer[baseIdx + 16];
+        _decodeBuffer[baseIdx + 1] = _decodeBuffer[baseIdx + 17];
+        _decodeBuffer[baseIdx + 2] = _decodeBuffer[baseIdx + 18];
+
         int shift = header >> 4;
         int filter = (header & 0xc) >> 2;
-        _prevFlags[ch] = header & 0x3;
+        int old = _old[ch];
+        int older = _older[ch];
         int byt = 0;
+
         for (var i = 0; i < 16; i++)
         {
-            int s = byt & 0xf;
+            int s;
             if ((i & 1) == 0)
             {
-                byt = Apu.Ram[_decodeOffset[ch]++];
-                _decodeOffset[ch] &= 0xffff;
+                byt = Apu.Ram[offset];
+                offset = (offset + 1) & 0xffff;
                 s = byt >> 4;
-            }
-            s = s > 7 ? s - 16 : s;
-            if (shift <= 0xc)
-            {
-                s = (s << shift) >> 1;
             }
             else
             {
-                s = s < 0 ? -2048 : 2048;
+                s = byt & 0xf;
             }
-            int old = _old[ch];
-            int older = _older[ch];
+
+            if (s > 7) s -= 16;
+            s = shift <= 0xc ? ((s << shift) >> 1) : (s < 0 ? -2048 : 2048);
+
             switch (filter)
             {
                 case 1:
-                    s = s + old * 1 + ((-old * 1) >> 4);
+                    s += old + ((-old) >> 4);
                     break;
                 case 2:
-                    s = s + old * 2 + ((-old * 3) >> 5) - older + ((older * 1) >> 4);
+                    s += (old << 1) + ((-old * 3) >> 5) - older + (older >> 4);
                     break;
                 case 3:
-                    s = s + old * 2 + ((-old * 13) >> 6) - older + ((older * 3) >> 4);
+                    s += (old << 1) + ((-old * 13) >> 6) - older + ((older * 3) >> 4);
                     break;
             }
-            s = s > 0x7fff ? 0x7fff : s;
-            s = s < -0x8000 ? -0x8000 : s;
-            s &= 0x7fff;
-            s = s > 0x3fff ? s - 0x8000 : s;
-            _older[ch] = _old[ch];
-            _old[ch] = s;
-            _decodeBuffer[ch * 19 + i + 3] = (short)s;
+
+            s = Math.Clamp(s, -0x8000, 0x7fff) & 0x7fff;
+            if (s > 0x3fff) s -= 0x8000;
+
+            older = old;
+            old = s;
+            _decodeBuffer[baseIdx + i + 3] = (short)s;
         }
+
+        _decodeOffset[ch] = offset;
+        _old[ch] = old;
+        _older[ch] = older;
     }
 
     private int Interpolate(int ch, int sampleNum, int offset)
@@ -370,7 +409,7 @@ public sealed class SnesDsp : ISaveState
             DecodeBrr(ch);
 
         _counter[ch] &= 0xffff;
-        int sample = _enableNoise[ch] ? _noiseSample : Interpolate(ch, _counter[ch] >> 12, (_counter[ch] >> 4) & 0xff);
+
         if (_noteOff[ch] || _resetFlag)
         {
             _adsrState[ch] = 3;
@@ -438,25 +477,41 @@ public sealed class SnesDsp : ISaveState
         if (_directGain[ch] && _useGain[ch] && _adsrState[ch] != 3)
             _gain[ch] = _gainValue[ch];
 
-        int gainedVal = (sample * _gain[ch]) >> 11;
+
         _ram[(ch << 4) | 8] = (byte)(_gain[ch] >> 4);
+        if (SkipAudio)
+            return;
+
+        int sample = _enableNoise[ch] ? _noiseSample : Interpolate(ch, _counter[ch] >> 12, (_counter[ch] >> 4) & 0xff);
+        int gainedVal = (sample * _gain[ch]) >> 11;
         _ram[(ch << 4) | 9] = (byte)(gainedVal >> 7);
         _sampleOut[ch] = gainedVal;
     }
 
-    public float[] GetSamples()
+    public ReadOnlySpan<float> GetSamples()
     {
-        const double add = 534.0 / 735.0;
-        double total = 0;
-        float[] samples = new float[735 * 2];
-        for (var i = 0; i < 735; i++)
+        int srcCount = _sampleOffset;
+        if (srcCount <= 0)
+            return [];
+
+        const int dstFrames = 735;
+        double step = srcCount > 1 ? (double)(srcCount - 1) / (dstFrames - 1) : 0.0;
+        double pos = 0.0;
+
+        for (int i = 0; i < dstFrames; i++)
         {
-            samples[i * 2] = SamplesL[(int)total];
-            samples[i * 2 + 1] = SamplesL[(int)total];
-            total += add;
+            int idx = (int)pos;
+            float frac = (float)(pos - idx);
+            int nextIdx = idx + 1 < srcCount ? idx + 1 : idx;
+            _outputBuffer[i * 2] = _samplesL[idx] + (_samplesL[nextIdx] - _samplesL[idx]) * frac;
+            _outputBuffer[i * 2 + 1] = _samplesR[idx] + (_samplesR[nextIdx] - _samplesR[idx]) * frac;
+
+            pos += step;
         }
-        SampleOffset = 0;
-        return samples;
+
+        _sampleOffset = 0;
+
+        return _outputBuffer;
     }
 
     public void Save(BinaryWriter bw)
@@ -503,6 +558,7 @@ public sealed class SnesDsp : ISaveState
     [
 
     ];
+
 
     private readonly int[] _rates =
     [

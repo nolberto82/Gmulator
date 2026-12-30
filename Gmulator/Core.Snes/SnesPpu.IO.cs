@@ -50,9 +50,11 @@ public sealed partial class SnesPpu
         switch (addr & 0xffff)
         {
             case 0x4200:
+                FlushCycles();
                 if ((_nmiTimEn & 0x80) == 0 && (value & 0x80) != 0 && _vblank)
                     SetNmi();
                 _nmiTimEn = value;
+                UpdateNextEventDistance();
                 break;
             case 0x4201: _wrIo = value; break;
             case 0x4202: _multiplyA = value; break;
@@ -60,13 +62,37 @@ public sealed partial class SnesPpu
             case 0x4204: _dividend = (_dividend & 0xff00) | value; break;
             case 0x4205: _dividend = (_dividend & 0x00ff) | value << 8; break;
             case 0x4206: Division(value); break;
-            case 0x4207: _hTimeLow = value; break;
-            case 0x4208: _hTimeHigh = value; break;
-            case 0x4209: _vTimeLow = value; break;
-            case 0x420a: _vTimeHigh = value; break;
-            case 0x420b or 0x420c: Dma.WriteDma(addr, value); break;
-            case 0x420d: Cpu.FastMem = (value & 1) != 0; break;
-            case >= 0x4300 and <= 0x437f: Dma.Write(addr, value); break;
+            case 0x4207:
+                FlushCycles();
+                _hTimeLow = value;
+                UpdateNextEventDistance();
+                break;
+            case 0x4208:
+                FlushCycles();
+                _hTimeHigh = value;
+                UpdateNextEventDistance();
+                break;
+            case 0x4209:
+                FlushCycles();
+                _vTimeLow = value;
+                UpdateNextEventDistance();
+                break;
+            case 0x420a:
+                FlushCycles();
+                _vTimeHigh = value;
+                UpdateNextEventDistance();
+                break;
+            case 0x420b or 0x420c:
+                if (_isSa1Enabled)
+                    Sa1.Step(Cycles);
+                Dma.WriteDma(addr, value);
+                break;
+            case 0x420d: 
+                Cpu.SetFastMem(value);
+                break;
+            case >= 0x4300 and <= 0x437f: 
+                Dma.Write(addr, value); 
+                break;
         }
     }
 

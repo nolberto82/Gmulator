@@ -7,18 +7,13 @@ public class Debugger(IConsole console)
 {
     private readonly List<Breakpoint> _breakpoints = console.Breakpoints;
 
-    public bool Execute(int addr, CpuType cpuType)
+    public void Execute(int addr, CpuType cpuType)
     {
         var bp = GetBreakpoint(addr, cpuType);
         if (bp != null)
         {
-            if (bp.Enabled)
-            {
-                if (bp.Type == BpType.CodeExec || bp.Type == BpType.SpcExec || bp.Type == BpType.GsuExec)
-                    return true;
-            }
+            console.DbgState = DebugState.Break;
         }
-        return false;
     }
 
     public void Watchpoint(int addr, int value, CpuType cpuType, bool write)
@@ -39,11 +34,17 @@ public class Debugger(IConsole console)
     {
         for (int i = 0; i < _breakpoints.Count; i++)
         {
-            if (cpuType == _breakpoints[i].CpuType)
-            {
-                if (_breakpoints[i].Enabled && (_breakpoints[i].Addr == addr || _breakpoints[i].Addr == (addr & 0xffff)))
-                    return _breakpoints[i];
-            }
+            var bp = _breakpoints[i];
+            if (!bp.Enabled || bp.CpuType != cpuType)
+                continue;
+
+            bool isExec = bp.Type is BpType.CodeExec or BpType.SpcExec or BpType.GsuExec;
+            if (!isExec)
+                continue;
+
+            if (bp.Addr == addr || bp.Addr <= 0xffff && bp.Addr == (addr & 0xffff))
+                return _breakpoints[i];
+
         }
         return null;
     }

@@ -22,6 +22,9 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
     private string Error = "";
     private string LuaFile = "";
 
+    private readonly byte[] _execMap = new byte[0x200000];
+    public bool HasExecHooks { get; private set; }
+
     public void Load(string filename, IConsole console)
     {
         filename = $"{Environment.CurrentDirectory}\\{CheatDirectory}\\{Path.GetFileNameWithoutExtension(filename)}.lua";
@@ -51,6 +54,7 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
         {
             _state.DoString(@"package.path = package.path ..';" + LuaCwd + "/?.lua'");
             _state.DoFile(@$"{filename}");
+            RebuildExecMap();
             Notifications.Init("Lua File Loaded Successfully");
         }
         catch (LuaScriptException e)
@@ -70,18 +74,52 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
         Save(console?.GameName);
     }
 
+    public void RebuildExecMap()
+    {
+        Array.Clear(_execMap);
+        HasExecHooks = false;
+
+        var callbacks = EmuLua.MemCallbacks;
+        for (int i = 0; i < callbacks.Count; i++)
+        {
+            var call = callbacks[i];
+            if (call == null)
+                return;
+
+            int start = call.StartAddr & 0xffffff;
+            int end = call.EndAddr > -1 ? (call.EndAddr & 0xffffff) : start;
+            if (end < start)
+                (start, end) = (end, start);
+
+            for (int addr = start; addr <= end; addr++)
+                _execMap[addr >> 3] |= (byte)(1 << (addr & 7));
+
+            HasExecHooks = true;
+        }
+    }
+
     public void SetDebug(bool value) => Debug = value;
 
     public static string GetVersion() => EmulatorName;
 
-    public void OnExec(int addr = -1)
+    public void OnExec(int addr)
     {
-        if (_state == null) return;
+        addr &= 0xffffff;
+        if ((_execMap[addr >> 3] & (1 << (addr & 7))) != 0)
+            InvokeExecCallbacks(addr);
+    }
+
+    private void InvokeExecCallbacks(int addr)
+    {
+        if (_state == null)
+            return;
+
         try
         {
-            for (int i = 0; i < EmuLua.MemCallbacks.Count; i++)
+            var callbacks = EmuLua.MemCallbacks;
+            for (int i = 0; i < callbacks.Count; i++)
             {
-                EmuLua.LuaMemCallback call = EmuLua.MemCallbacks[i];
+                var call = EmuLua.MemCallbacks[i];
                 if (call.Action != null)
                 {
                     if (call.EndAddr > -1 && call.StartAddr <= addr && addr <= call.EndAddr || call.StartAddr == addr)
@@ -91,15 +129,13 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
         }
         catch (LuaScriptException e)
         {
-            Error += $"{e.Message}\n";
-            Error += $"{e.Source}\n";
-            _state?.Close();
+            Error += $"{e.Message}\n{e.Source}";
+            CloseState();
         }
         catch (SyntaxErrorException e)
         {
-            Error += $"{e.Message}\n";
-            Error += $"{e.Source}\n";
-            _state?.Close();
+            Error += $"{e.Message}\n{e.Source}";
+            CloseState();
         }
     }
 
@@ -110,11 +146,10 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
         {
             try
             {
-                for (int i = 0; i < EmuLua.EventCallbacks.Count; i++)
+                var callbacks = EmuLua.EventCallbacks;
+                for (int i = 0; i < callbacks.Count; i++)
                 {
-                    var call = EmuLua.EventCallbacks[i];
-                    if (call.Action != null)
-                        call?.Action();
+                    callbacks[i].Action?.Invoke();
                 }
             }
             catch (LuaScriptException e)
@@ -152,15 +187,22 @@ public class LuaManager(RenderTexture2D screen, ImFontPtr[] consolas, Font font,
 
     public void LuaPrint(object text) => Raylib.DrawTextEx(GuiFont, $"{text}", new(0, 0), 18, 1, Color.Red);
 
+    private void CloseState()
+    {
+        HasExecHooks = false;
+        Array.Clear(_execMap);
+        _state?.Close();
+        _state = null;
+    }
+
     public void Reset()
     {
         LuaFile = "";
-        _state?.Close();
-        //RemoveCallbacks();
+        CloseState();
     }
     public void Unload()
     {
-        _state?.Close();
+        CloseState();
         Raylib.UnloadRenderTexture(Screen);
         foreach (var t in Textures)
             Raylib.UnloadTexture(t);

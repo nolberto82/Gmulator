@@ -3,7 +3,7 @@ using Gmulator.Interfaces;
 
 namespace Gmulator.Core.Gbc;
 
-public class GbcMmu(Gbc gbc, Dictionary<(int, int), Cheat> cheats) : IMmu, ISaveState
+public class GbcMmu(Gbc gbc, Dictionary<int, Cheat> cheats) : IMmu, ISaveState
 {
     public string Title { get; private set; } = "";
 
@@ -27,9 +27,9 @@ public class GbcMmu(Gbc gbc, Dictionary<(int, int), Cheat> cheats) : IMmu, ISave
     public int RamMask { get; private set; }
 
     public BaseMapper Mapper { get; private set; }
-    public Dictionary<(int, int), Cheat> Cheats { get; } = cheats;
+    public Dictionary<int, Cheat> Cheats { get; } = cheats;
 
-    private readonly List<MemoryHandler> MemoryHandlers = gbc.CpuMap.Handlers;
+    private readonly MemoryHandler[] MemoryHandlers = gbc.CpuMap.Handlers;
 
     private readonly Gbc Gbc = gbc;
 
@@ -42,18 +42,57 @@ public class GbcMmu(Gbc gbc, Dictionary<(int, int), Cheat> cheats) : IMmu, ISave
     public int ReadByte(int addr)
     {
         addr &= 0xffff;
-        RamType = MemoryHandlers[addr].Type;
-        int v = MemoryHandlers[addr].Read(addr);
-        if (RamType == RamType.Rom && Cheats.Count > 0)
-            return ApplyGameGenieCheats(addr, v);
-        return v;
+        ref readonly var h = ref MemoryHandlers[addr];
+        RamType = h.Type;
+
+        int value = h.Kind switch
+        {
+            Kind.Rom => Mapper.ReadRom(addr),
+            Kind.Wram => ReadWram(addr),
+            Kind.Sram => ReadSram(addr),
+            Kind.Ppu => ReadVram(addr),
+            Kind.Apu => Gbc.Apu.Read(addr),
+            Kind.IoReg => Gbc.Ppu.Read(addr),
+            Kind.Oram => _oram[addr & 0xff],
+            Kind.Hram => ReadHram(addr),
+            _ => Mapper.ReadRom(addr)
+        };
+
+        if (Cheats.Count > 0 && RamType == RamType.Rom)
+            return ApplyGameGenieCheats(addr, value);
+        return value;
     }
 
     public void WriteByte(int addr, int value)
     {
         addr &= 0xffff;
-        RamType = MemoryHandlers[addr].Type;
-        MemoryHandlers[addr].Write(addr, value);
+        ref readonly var h = ref MemoryHandlers[addr];
+        RamType = h.Type;
+
+        switch (h.Kind)
+        {
+            case Kind.Wram:
+                WriteWram(addr, value);
+                break;
+            case Kind.Sram:
+                WriteSram(addr, value);
+                break;
+            case Kind.Ppu:
+                WriteVramBank(addr, value);
+                break;
+            case Kind.Apu:
+                Gbc.Apu.Write(addr, value);
+                break;
+            case Kind.IoReg:
+                Gbc.Ppu.Write(addr, value);
+                break;
+            case Kind.Hram:
+                WriteHram(addr, value);
+                break;
+            case Kind.Rom:
+                Mapper.WriteRom0(addr, value);
+                break;
+        }
     }
 
     public int ReadRam(int addr) => Wram[addr];
@@ -215,6 +254,7 @@ public class GbcMmu(Gbc gbc, Dictionary<(int, int), Cheat> cheats) : IMmu, ISave
     public void Reset()
     {
         WramBank = VramBank = 0;
+        _oram.AsSpan().Clear();
     }
 
     public byte[] LoadFile(string filename)
@@ -234,9 +274,9 @@ public class GbcMmu(Gbc gbc, Dictionary<(int, int), Cheat> cheats) : IMmu, ISave
 
     private byte ApplyGameGenieCheats(int addr, int v)
     {
-        var cht = Cheats.ContainsKey((addr, addr)) && Cheats[(addr, addr)].Enabled && Cheats[(addr, addr)].Compare == v && Cheats[(addr, addr)].Type == GameGenie;
+        var cht = Cheats.ContainsKey(addr) && Cheats[addr].Enabled && Cheats[addr].Compare == v && Cheats[addr].Type == GameGenie;
         if (cht)
-            return Cheats[(addr, addr)].Value;
+            return Cheats[addr].Value;
         return (byte)v;
     }
 

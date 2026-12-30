@@ -1,34 +1,21 @@
 ﻿using Gmulator.Interfaces;
-using System.Data;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Gmulator.Core.Snes;
 
-public unsafe partial class SnesCpu : ISaveState, ICpu
+public partial class SnesCpu : ISaveState, ICpu
 {
-    public const int FC = 1 << 0;
-    public const int FZ = 1 << 1;
-    public const int FI = 1 << 2;
-    public const int FD = 1 << 3;
-    public const int FX = 1 << 4;
-    public const int FM = 1 << 5;
-    public const int FV = 1 << 6;
-    private const int FN = 1 << 7;
-    public const int COPn = 0xFFE4;
-    public const int BRKn = 0xFFE6;
-    public const int IRQn = 0xFFEE;
-    public const int NMIn = 0xFFEA;
-    public const int COPe = 0xFFF4;
-    public const int RESETe = 0xFFFC;
-    public const int BRKe = 0xFFFE;
-
     #region State
     protected ushort _pc, _sp, _ra, _rx, _ry, _dpr;
     protected byte _ps, _dbr, _pbr;
     protected bool _emulationMode;
     public bool FastMem { get; set; }
-    public bool NmiEnabled { get; set; }
-    public bool IrqEnabled { get; set; }
+
+    private byte[] _activeSpeedTable;
+
+    protected bool NmiEnabled;
+    public bool IrqEnabled;
     public bool IrqActive { get; set; }
 
     private ulong cycles;
@@ -52,28 +39,87 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
 
     public int OpenBus { get; set; }
     public int StepOverAddr { get; set; }
-    private int _debugPC;
-    private int _debugAddr;
 
     private Snes Snes;
     private SnesPpu Ppu;
     private SnesMapper Mapper;
 
-    public Action<int> SetState;
+    public bool Sa1Wait;
+    private IMmu Mmu;
 
-    private int _stepCounter;
-    private int _opCode;
     public int TestAddr { get; private set; }
 
-    private readonly int[] AddrModeLut;
+    public readonly int[] AddrModeLut;
+
+    private static readonly byte[] _fastRomSpeedTable = new byte[0x10000];
+    private static readonly byte[] _slowRomSpeedTable = new byte[0x10000];
+
+    public readonly struct OpcodeEntry(int mode)
+    {
+        public readonly byte Mode = (byte)mode;
+        public readonly bool HasMemAddr = mode is not (
+                Accumulator or ProgramCounterRelative or StackInterrupt or
+                ProgramCounterRelativeLong or Implied or BlockMove or
+                StackPush or StackPull or StackRTI or
+                StackRTL or StackRTS or NoMode
+        );
+    }
+
+    internal static readonly OpcodeEntry[] ExecLut = new OpcodeEntry[256];
+
+    private void InitExecLut()
+    {
+        for (int i = 0; i < 256; i++)
+            ExecLut[i] = new OpcodeEntry(Disasm[i].Mode);
+    }
 
     public SnesCpu()
     {
         CreateOpcodes();
+        InitExecLut();
+        GenerateOpcodeTable();
 
         AddrModeLut = new int[256];
         for (int i = 0; i < 256; i++)
             AddrModeLut[i] = Disasm[i].Mode;
+
+        for (int i = 0; i < 0x10000; i++)
+        {
+            int bank = i >> 8;
+            int offset = (i & 0xff) << 8;
+
+            byte slow;
+            byte fast;
+
+            if ((bank & 0x7f) < 0x40 && offset < 0x8000)
+            {
+                if (offset < 0x2000)
+                    slow = 8;
+                else if (offset < 0x4000)
+                    slow = 6;
+                else if (offset < 0x4200)
+                    slow = 12;
+                else if (offset < 0x6000)
+                    slow = 6;
+                else
+                    slow = 8;
+
+                fast = slow;
+            }
+            else if (bank == 0x7e || bank == 0x7f)
+            {
+                slow = fast = 8;
+            }
+            else
+            {
+                slow = 8;
+                fast = (byte)(bank >= 0x80 ? 6 : 8);
+            }
+
+            _slowRomSpeedTable[i] = slow;
+            _fastRomSpeedTable[i] = fast;
+        }
+        _activeSpeedTable = _slowRomSpeedTable;
     }
 
     public bool StepEnd(DebugState debugState)
@@ -108,6 +154,7 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
     public void SetSnes(Snes snes)
     {
         Snes = snes;
+        Mmu = Snes.Mmu;
         Ppu = snes.Ppu;
         Mapper = snes.Mapper;
     }
@@ -117,112 +164,64 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
         Snes = snes;
     }
 
-    public void AddCycles(int v) => Cycles++;
-
-    public int ReadOpCycle()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public virtual void Idle()
     {
-        _debugPC = PBPC;
-        cycles++;
-        PpuCycle();
-        int value = Snes?.Mmu.ReadByte(_debugPC) & 0xff ?? 0;
-        _debugPC++;
-        return value;
-    }
-
-    public void StepOneCycle()
-    {
-        switch (_stepCounter)
-        {
-            case 0:
-                _opCode = ReadOpCycle();
-                _stepCounter++;
-                break;
-            case 1:
-                //_debugMode = Disasm[_opCode].Mode;
-                _stepCounter++;
-                break;
-            case 2:
-                _pc = (ushort)_debugPC;
-                _debugAddr = GetAddressMode(AddrModeLut[_opCode]);
-                ExecOp(_opCode, _debugAddr);
-                _stepCounter = 0;
-                break;
-        }
-    }
-
-    private void PpuCycle()
-    {
-        int speed = GetClockSpeed(PBPC);
-        Ppu.Step(speed);
-        cycles++;
-    }
-
-    public void Idle()
-    {
-        Snes?.HandleDma();
-        Ppu?.Step(6);
-        cycles++;
-    }
-
-    public void Idle8()
-    {
-        Ppu.Step(8);
+        Ppu.AddCycles(6);
         cycles++;
     }
 
     public virtual byte Read(int addr)
     {
-        int speed = GetClockSpeed(addr);
-        Ppu.Step(speed);
-        Snes.HandleDma();
+        Ppu.AddCycles(_activeSpeedTable[(addr >> 8) & 0xffff]);
+        if (Snes.DmaEnabled)
+            Snes.Dma.HandleDma();
         cycles++;
-        byte value = (byte)(Snes.ReadMemory(addr) & 0xff);
+        byte value = (byte)Mmu.ReadByte(addr);
+        value = Snes.ApplyGameGenieCheats(addr, value);
+
+#if !DECKRELEASE && !DECKRELEASEAOT
+        if (Snes.Debug)
+            Snes.Debugger.Watchpoint(addr, value, CpuType.Snes, false);
+#endif
+
         OpenBus = value;
         return value;
     }
 
-    public byte ReadOp()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte ReadOpcode()
     {
         int pc = _pbr << 16 | _pc;
         _pc++;
-        int speed = GetClockSpeed(pc);
-        Ppu.Step(speed);
-        Snes.HandleDma();
+        Ppu.AddCycles(_activeSpeedTable[(pc >> 8) & 0xffff]);
+        if (Snes.DmaEnabled)
+            Snes.Dma.HandleDma();
         cycles++;
-        byte value = (byte)Snes.ReadMemory(pc);
+        byte value = (byte)Mmu.ReadByte(pc);
         OpenBus = value;
         return value;
     }
 
     public virtual void Write(int addr, byte value)
     {
-        int speed = GetClockSpeed(addr);
-        Ppu?.Step(speed);
-        Snes?.HandleDma();
+        Ppu.AddCycles(_activeSpeedTable[(addr >> 8) & 0xffff]);
+        if (Snes.DmaEnabled)
+            Snes.Dma.HandleDma();
         cycles++;
-        Snes?.WriteMemory(addr, value);
+        Mmu.WriteByte(addr, value);
+
+#if !DECKRELEASE && !DECKRELEASEAOT
+        if (Snes.Debug)
+            Snes.Debugger.Watchpoint(addr, value, CpuType.Snes, true);
+#endif
     }
 
-    public int GetClockSpeed(int addr)
+    public void SetFastMem(int value)
     {
-        var bank = addr >> 16;
-        addr &= 0xffff;
-        if (bank < 0x40)
-        {
-            if (addr < 0x2000)
-                return 8;
-            if (addr < 0x4000)
-                return 6;
-            if (addr < 0x4200)
-                return 12;
-            if (addr < 0x6000)
-                return 6;
-            if (addr < 0x8000)
-                return 8;
-        }
-        else if (bank < 0x80)
-            return 8;
-        return FastMem && bank >= 0x80 ? 6 : 8;
+        bool enabled = (value & 1) != 0;
+        FastMem = enabled;
+        _activeSpeedTable = enabled ? _fastRomSpeedTable : _slowRomSpeedTable;
     }
 
     public ushort ReadWord(int addr)
@@ -278,7 +277,8 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
         IrqActive = true;
     }
 
-    public virtual void Step()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public unsafe void Step()
     {
         if (NmiEnabled)
         {
@@ -286,6 +286,7 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
             NmiEnabled = false;
             return;
         }
+
         if (!I && IrqEnabled)
         {
             Irq();
@@ -294,115 +295,96 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
         }
 
 #if DEBUG
+        GetTestAddr();
+#endif
+
+        byte op = ReadOpcode();
+        ref readonly OpcodeEntry entry = ref ExecLut[op];
+        int addr = entry.HasMemAddr ? GetAddressMode(entry.Mode) : 0;
+        _opcodeTable[op](this, addr, op);
+    }
+
+    public void Reset(bool isSa1 = false)
+    {
+        if (!isSa1)
+        {
+            _sp = 0x0200;
+            Read(0);
+            Idle();
+            Read(0x100 | _sp--);
+            Read(0x100 | _sp--);
+            _pc = (ushort)(Read(RESETe) | Read(RESETe + 1) << 8);
+        }
+        else
+        {
+            _pc = 0;
+            _sp = 0x1ff;
+        }
+
+        _ra = _rx = _ry = 0;
+        _ps = 0x34;
+        _dbr = 0x00;
+        _pbr = 0x00;
+        _dpr = 0x0000;
+        _emulationMode = true;
+        FastMem = false;
+        NmiEnabled = false;
+        IrqEnabled = false;
+        Cycles = 0;
+        StepOverAddr = -1;
+    }
+
+    private void SetFlagC(bool flag)
+    {
+        if (flag) _ps |= FC;
+        else _ps &= unchecked((byte)~FC);
+    }
+
+    private void SetFlagZ(int v, bool isbyte)
+    {
+        if (isbyte)
+        {
+            if ((v & 0xff) == 0) _ps |= FZ;
+            else _ps &= unchecked((byte)~FZ);
+        }
+        else
+        {
+            if ((v & 0xffff) == 0) _ps |= FZ;
+            else _ps &= unchecked((byte)~FZ);
+        }
+    }
+
+    private void SetFlagZN(int v, bool isbyte)
+    {
+        if (isbyte)
+        {
+            if ((v & 0xff) == 0) _ps |= FZ;
+            else _ps &= unchecked((byte)~FZ);
+            if ((v & FN) != 0) _ps |= FN;
+            else _ps &= unchecked((byte)~FN);
+        }
+        else
+        {
+            if ((v & 0xffff) == 0) _ps |= FZ;
+            else _ps &= unchecked((byte)~FZ);
+            if ((v & FN << 8) != 0) _ps |= FN;
+            else _ps &= unchecked((byte)~FN);
+        }
+    }
+
+    private void SetFlagV(bool flag)
+    {
+        if (flag) _ps |= FV;
+        else _ps &= unchecked((byte)~FV);
+    }
+
+    void GetTestAddr()
+    {
         if (_pc == 0x8000 || _pc == 0x8266)
         {
             var a = (Read(_sp + 1) | Read(_sp + 2) << 8) - 2;
             if (a > 0)
                 TestAddr = _pbr << 16 | a;
-        }
-#endif
-
-        int op = ReadOp();
-        int addr = GetAddressMode(AddrModeLut[op]);
-        ExecOp(op, addr);
-    }
-
-    public void ExecOp(int op, int addr)
-    {
-        switch (Disasm[op].Id)
-        {
-            case ADC: Adc(addr, op); break;
-            case AND: And(addr, op); break;
-            case ASL: Asl(addr, op); break;
-            case BCC: Brn(op, 0); break;
-            case BCS: Brp(op, 0); break;
-            case BEQ: Brp(op, 1); break;
-            case BIT: Bit(addr, op); break;
-            case BMI: Brp(op, 7); break;
-            case BNE: Brn(op, 1); break;
-            case BPL: Brn(op, 7); break;
-            case BRA: Bra(op); break;
-            case BRK: Brk(); break;
-            case BRL: Bra(op); break;
-            case BVC: Brn(op, 6); break;
-            case BVS: Brp(op, 6); break;
-            case CLC: _ps = (byte)(_ps & ~FC); Idle(); break;
-            case CLD: _ps = (byte)(_ps & ~FD); Idle(); break;
-            case CLI: _ps = (byte)(_ps & ~FI); Idle(); break;
-            case CLV: _ps = (byte)(_ps & ~FV); Idle(); break;
-            case CMP: Cmp(addr, op); break;
-            case COP: Cop(); break;
-            case CPX: Cpx(addr, op); break;
-            case CPY: Cpy(addr, op); break;
-            case DEC: Dec(addr, op); break;
-            case DEX: Dex(); Idle(); break;
-            case DEY: Dey(); Idle(); break;
-            case EOR: Eor(addr, op); break;
-            case INC: Inc(addr, op); break;
-            case INX: Inx(); Idle(); break;
-            case INY: Iny(); Idle(); break;
-            case JML: Jml(addr, op); break;
-            case JMP: Jmp(addr, op); break;
-            case JSR: Jsr(addr, op); break;
-            case JSL: Jsl(addr); break;
-            case LDA: Lda(addr, op); break;
-            case LDX: Ldx(addr, op); break;
-            case LDY: Ldy(addr, op); break;
-            case LSR: Lsr(addr, op); break;
-            case MVN: Mvn(); break;
-            case MVP: Mvp(); break;
-            case NOP: Idle(); break;
-            case ORA: Ora(addr, op); break;
-            case PEA: Pea(addr); break;
-            case PEI: Pei(addr); break;
-            case PER: Per(addr); break;
-            case PHA: Pha(); break;
-            case PHB: Push(_dbr); break;
-            case PHD: Phd(); break;
-            case PHK: Phk(); break;
-            case PHP: Php(); break;
-            case PHX: PushX(_rx); break;
-            case PHY: PushX(_ry); break;
-            case PLA: Pla(); break;
-            case PLB: Plb(); break;
-            case PLD: Pld(); break;
-            case PLP: Plp(); break;
-            case PLX: Plx(); break;
-            case PLY: Ply(); break;
-            case REP: Rep(addr); break;
-            case ROL: Rol(addr, op); break;
-            case ROR: Ror(addr, op); break;
-            case RTI: Rti(); break;
-            case RTL: Rtl(); break;
-            case RTS: Rts(); break;
-            case SBC: Sbc(addr, op); break;
-            case SEC: _ps |= FC; Idle(); break;
-            case SED: _ps |= FD; Idle(); break;
-            case SEI: _ps |= FI; Idle(); break;
-            case SEP: Sep(addr); break;
-            case STA: Sta(addr); break;
-            case STP: Idle(); Idle(); break;
-            case STX: Stx(addr); break;
-            case STY: Sty(addr); break;
-            case STZ: Stz(addr); break;
-            case TAX: Tax(); break;
-            case TAY: Tay(); break;
-            case TCD: Tcd(); break;
-            case TCS: Tcs(); break;
-            case TDC: Tdc(); break;
-            case TRB: Trb(addr); break;
-            case TSB: Tsb(addr); break;
-            case TSC: Tsc(); break;
-            case TSX: Tsx(); break;
-            case TXA: Txa(); break;
-            case TXS: Txs(); break;
-            case TXY: Txy(); break;
-            case TYA: Tya(); break;
-            case TYX: Tyx(); break;
-            case WAI: Idle(); Idle(); break;
-            case WDM: _pc++; break;
-            case XBA: Xba(); break;
-            case XCE: Xce(); break;
         }
     }
 
@@ -500,4 +482,21 @@ public unsafe partial class SnesCpu : ISaveState, ICpu
         IrqEnabled = br.ReadBoolean(); IrqActive = br.ReadBoolean();
         cycles = br.ReadUInt64();
     }
+
+    public const int FC = 1 << 0;
+    public const int FZ = 1 << 1;
+    public const int FI = 1 << 2;
+    public const int FD = 1 << 3;
+    public const int FX = 1 << 4;
+    public const int FM = 1 << 5;
+    public const int FV = 1 << 6;
+    private const int FN = 1 << 7;
+    public const int COPn = 0xFFE4;
+    public const int BRKn = 0xFFE6;
+    public const int IRQn = 0xFFEE;
+    public const int NMIn = 0xFFEA;
+    public const int COPe = 0xFFF4;
+    public const int RESETe = 0xFFFC;
+    public const int BRKe = 0xFFFE;
 }
+

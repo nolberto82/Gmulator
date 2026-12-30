@@ -8,17 +8,15 @@ public class NesApu : IApu, ISaveState
     public int Status { get; private set; }
     public int FrameCounter { get; private set; }
     public bool IrqEnabled { get; private set; }
+    private double _cyclesPerSample;
+    private double _cyclesSamples;
 
-    public const int MaxSamples = 4096;
-    public const int SampleRate = 44100;
-    private int SamplesTotal;
-
-    public float[] AudioBuffer { get; private set; } = new float[MaxSamples * 2];
+    private readonly float[] _outputBuffer = new float[2048 * 2];
 
     public List<float> AudioRecord { get; private set; } = [5000000];
     public bool Recording { get; set; }
 
-    private int BufPos;
+    private int _bufferPos;
 
     public int Cycles { get; private set; }
 
@@ -27,11 +25,7 @@ public class NesApu : IApu, ISaveState
     public Triangle Triangle { get; private set; }
     public Noise Noise { get; private set; }
     public Dmc Dmc { get; private set; }
-
-    private int CyclesSamples;
-
-    public int FrameSequencerCycles { get; set; }
-    public int FrameStep { get; set; }
+    public bool SkipAudio { get; set; }
     public readonly float[] SquareTable;
     public readonly float[] TndTable;
 
@@ -65,13 +59,13 @@ public class NesApu : IApu, ISaveState
 
         Region = region;
         Cycles = 0;
-        SamplesTotal = cpuclock / SampleRate;
-        Array.Clear(AudioBuffer);
+        _cyclesPerSample = (double)cpuclock / NesAudioFreq;
+        Array.Clear(_outputBuffer);
     }
 
-    public void Step(int c)
+    public void Step(int cycles)
     {
-        while (c-- > 0)
+        while (cycles-- > 0)
         {
             Triangle.Step();
             Cycles++;
@@ -138,51 +132,59 @@ public class NesApu : IApu, ISaveState
                 }
             }
 
-            if (CyclesSamples == 0)
+            _cyclesSamples += 1.0;
+            if (_cyclesSamples >= _cyclesPerSample)
             {
-                CyclesSamples = SamplesTotal;
-                int outsquare1 = 0, outsquare2 = 0, outnoise = 0, outdmc = 0;
+                _cyclesSamples -= _cyclesPerSample;
+                int outSquare1 = 0, outSquare2 = 0, outNoise = 0, outDmc = 0;
                 float outtriangle = 0;
 
                 if (Square1.Enabled && Square1.Play)
-                    outsquare1 = Square1.GetSample();
+                    outSquare1 = Square1.GetSample();
                 if (Square2.Enabled && Square2.Play)
-                    outsquare2 = Square2.GetSample();
+                    outSquare2 = Square2.GetSample();
                 if (Triangle.Enabled && Triangle.Play)
                     outtriangle = Triangle.GetSample();
                 if (Noise.Enabled && Noise.Play)
-                    outnoise = Noise.GetSample();
+                    outNoise = Noise.GetSample();
                 if (Dmc.Enabled && Dmc.Play)
-                    outdmc = Dmc.GetSample();
+                    outDmc = Dmc.GetSample();
 
-                if (Raylib.IsWindowResized())
+                if (!SkipAudio)
                 {
-                    AudioBuffer[BufPos++] = 0;
-                    AudioBuffer[BufPos++] = 0;
-                }
-                else
-                {
-                    var pulse = SquareTable[outsquare1 + outsquare2];
-                    var tnd = TndTable[(3 * (int)outtriangle) + 2 * outnoise + outdmc];
-                    var output = (float)HighPass(pulse + tnd);
+                    var pulse = SquareTable[outSquare1 + outSquare2];
+                    var tnd = TndTable[(3 * (int)outtriangle) + 2 * outNoise + outDmc];
+                    var result = (float)HighPass(pulse + tnd);
+                    _lowPassPrev += 0.65 * (result - _lowPassPrev);
+                    var output = (float)_lowPassPrev;
 
-                    AudioBuffer[BufPos++] = output;
-                    AudioBuffer[BufPos++] = output;
-                }
-
-                if (BufPos >= AudioBuffer.Length)
-                {
-                    Audio.Update(AudioBuffer);
-                    BufPos = 0;
+                    if (_bufferPos + 1 < _outputBuffer.Length)
+                    {
+                        _outputBuffer[_bufferPos] = output;
+                        _outputBuffer[_bufferPos + 1] = output;
+                        _bufferPos += 2;
+                    }
                 }
             }
-            else
-                CyclesSamples--;
         }
+    }
+
+    public ReadOnlySpan<float> GetSamples()
+    {
+        int count = _bufferPos;
+        _bufferPos = 0;
+        return _outputBuffer.AsSpan(0, count);
+    }
+
+    public void ClearSamples()
+    {
+        _bufferPos = 0;
     }
 
     private readonly double adjust = 0.9975f;
     private double old = 0, res = 0;
+    private double _lowPassPrev;
+
     private double HighPass(float input)
     {
         double delta = input - old;
@@ -208,7 +210,7 @@ public class NesApu : IApu, ISaveState
         Noise.Length();
     }
 
-    public int Read(int addr)
+    public byte Read(int addr)
     {
         switch (addr)
         {
@@ -240,6 +242,21 @@ public class NesApu : IApu, ISaveState
     {
         switch (addr)
         {
+            case < 0x4004:
+                Square1.Write(addr, value);
+                break;
+            case < 0x4008:
+                Square2.Write(addr, value);
+                break;
+            case < 0x400c:
+                Triangle.Write(addr, value);
+                break;
+            case < 0x4010:
+                Noise.Write(addr, value);
+                break;
+            case < 0x4014:
+                Dmc.Write(addr, value);
+                break;
             case 0x4015:
             {
                 Square1.Enabled = (value & 0x01) != 0;
@@ -261,21 +278,24 @@ public class NesApu : IApu, ISaveState
 
                 if (Dmc.Enabled)
                     Dmc.Write4015(addr, value);
+                else
+                    Dmc.LengthCounter = 0;
 
                 Status = value;
                 break;
             }
             case 0x4017:
             {
+                bool prevFiveStep = (FrameCounter & 0x80) != 0;
                 FrameCounter = value;
 
                 IrqEnabled = value == 0 && !((value & 0x40) == 0) && !((value & 0x80) == 0);
-
-                if ((value & 0x80) != 0)
+                
+                if ((value & 0x80) != 0 &&!prevFiveStep)
                 {
+                    Cycles = 0;
                     QuarterFrame();
                     HalfFrame();
-                    //Dmc.LengthCounter = 0;
                 }
                 break;
             }
@@ -285,7 +305,7 @@ public class NesApu : IApu, ISaveState
     public void Save(BinaryWriter bw)
     {
         bw.Write(FrameCounter);
-        bw.Write(BufPos);
+        bw.Write(_bufferPos);
         Square1.Save(bw);
         Square2.Save(bw);
         Triangle.Save(bw);
@@ -296,7 +316,7 @@ public class NesApu : IApu, ISaveState
     public void Load(BinaryReader br)
     {
         FrameCounter = br.ReadInt32();
-        BufPos = br.ReadInt32();
+        _bufferPos = br.ReadInt32();
         Square1.Load(br);
         Square2.Load(br);
         Triangle.Load(br);
@@ -382,6 +402,5 @@ public class NesApu : IApu, ISaveState
         new("4013","",""),
         new("","Sample Length",$"{$"{Dmc.SampleLength:X4}"}"),
         new("","Timer",$"{Dmc.Timer:X4}"),
-
     ];
 }

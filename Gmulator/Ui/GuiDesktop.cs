@@ -1,5 +1,6 @@
 ﻿using ImGuiNET;
 using rlImGui_cs;
+using System.Diagnostics;
 
 namespace Gmulator.Ui;
 
@@ -16,12 +17,19 @@ public class GuiDesktop : Gui
     {
         while (!Raylib.WindowShouldClose())
         {
+            if (Emulator is { FastForward: true } && (Stopwatch.GetTimestamp() - lastPresentTicks) < presentInterval)
+            {
+                Raylib.PollInputEvents();
+                RunFrame(present: false);
+                continue;
+            }
+
             Raylib.BeginDrawing();
             Raylib.ClearBackground(Color.DarkGray);
 
             rlImGui.Begin();
 
-            RunFrame();
+            RunFrame(present: true);
 
             Emulator?.Render(MenuHeight);
             Emulator?.Input();
@@ -125,7 +133,6 @@ public class GuiDesktop : Gui
             {
                 case Tab.Games:
                     Enumerate("");
-                    //GameFiles = [.. GameFiles.OrderBy(f => Path.GetExtension(f.Name))];
 
                     ImGui.BeginChild("##drives", new(0, 30));
                     {
@@ -247,7 +254,7 @@ public class GuiDesktop : Gui
                                 if (ImGui.Button("x"))
                                 {
                                     foreach (var c in cht)
-                                        Cheats.Remove((c.Address, c.Address80));
+                                        Cheats.Remove(c.Address);
                                     Emulator.SaveCheats(CurrentName);
                                 }
 
@@ -267,17 +274,32 @@ public class GuiDesktop : Gui
                 case Tab.ChtBrowser:
                     if (ImGui.BeginChild("CheatDialog", new(0, 0), ImGuiChildFlags.FrameStyle))
                     {
+                        ImGui.BeginTable("##cheattable", 2);
+                        ImGui.TableSetupColumn("Description", ImGuiTableColumnFlags.WidthFixed, vp.Size.X - Raylib.MeasureText("OFF ", (int)ImGui.GetFontSize() * 2));
+                        ImGui.TableSetupColumn("Enabled");
+                        ImGui.TableNextColumn();
+
                         CheatFiles.Clear();
                         Enumerate(CheatDirectory);
                         for (int i = 0; i < CheatFiles.Count; i++)
                         {
                             var c = CheatFiles[i];
+                            ImGui.PushID(i);
                             if (ImGui.Selectable($"{Path.GetFileName(c.Name)}", i == SelectedItem[(int)Tab.ChtBrowser], ImGuiSelectableFlags.AllowDoubleClick))
                             {
                                 if (ImGui.IsKeyPressed(ImGuiKey.GamepadFaceDown) || ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
                                     LoadCheats(c.Name);
                             }
+
+                            ImGui.TableNextColumn();
+                            if (ImGui.Button("x"))
+                            {
+                                File.Delete(c.Name);
+                            }
+                            ImGui.TableNextColumn();
+                            ImGui.PopID();
                         }
+                        ImGui.EndTable();
                         ImGui.EndChild();
                     }
                     break;

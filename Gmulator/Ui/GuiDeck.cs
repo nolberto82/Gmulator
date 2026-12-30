@@ -4,6 +4,7 @@ using Smb3Rando;
 using Gmulator.Randomizers.LADXR;
 using System.Numerics;
 using static Gmulator.Ui.Gui;
+using System.Diagnostics;
 
 namespace Gmulator.Ui;
 
@@ -60,12 +61,19 @@ internal class GuiDeck : Gui
     {
         while (!Raylib.WindowShouldClose())
         {
+            if (Emulator is { FastForward: true } && (Stopwatch.GetTimestamp() - lastPresentTicks) < presentInterval)
+            {
+                Raylib.PollInputEvents();
+                RunFrame(present: false);
+                continue;
+            }
+
             Raylib.BeginDrawing();
             Raylib.ClearBackground(Color.DarkGray);
 
             rlImGui.Begin();
 
-            RunFrame();
+            RunFrame(present: true);
 
             Emulator?.Render(MenuHeight);
             Emulator?.Input();
@@ -334,16 +342,15 @@ internal class GuiDeck : Gui
         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed);
         for (int i = 0; i < Options.Count; i++)
         {
-            var option = Options[i];
+            Option option = Options[i];
+
             if (string.IsNullOrEmpty(Emulator.GameName) && option.Name == "Rotate AB Buttons")
                 continue;
 
             ImGui.TableNextColumn();
             ImGui.PushID(i);
             if (ImGui.Selectable(option.Name, SelectedItem[index] == i))
-            {
-
-            }
+            { }
 
             if (ImGui.IsItemFocused())
                 SelectedItem[index] = i;

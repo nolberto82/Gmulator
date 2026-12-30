@@ -6,7 +6,7 @@ public class Square2 : BaseChannel
 {
     public Square2(Nes nes)
     {
-        nes.CpuMap.Set(0x00, 0x00, 0x4004, 0x4007, a => 0xff, Write, RamType.Register, 1);
+        nes.CpuMap.Set(0x00, 0x00, 0x4004, 0x4007, RamType.Register, Kind.IoReg, 1);
     }
 
     public void Write(int addr, int value)
@@ -28,7 +28,7 @@ public class Square2 : BaseChannel
                 SweepReload = true;
                 break;
             case 0x4006:
-                Frequency = (ushort)(Frequency & 0x0700 | value);
+                Frequency = (ushort)(Frequency & 0x0700 | value & 0xff);
                 break;
             case 0x4007:
                 Frequency = (ushort)((Frequency & 0xff) | (value & 0x07) << 8);
@@ -108,21 +108,17 @@ public class Square2 : BaseChannel
 
     public void Sweep()
     {
-        if (SweepReload)
-        {
-            if (SweepEnabled && SweepCounter == 0)
-                UpdateSweep();
+        if (SweepCounter == 0 && SweepEnabled && SweepShift > 0 && !IsSweepMuted())
+            UpdateSweep();
 
-            SweepReload = false;
+        if (SweepCounter == 0 || SweepReload)
+        {
             SweepCounter = SweepPeriod;
+            SweepReload = false;
         }
-        else if (SweepCounter > 0)
-            SweepCounter--;
         else
         {
-            SweepCounter = SweepPeriod;
-            if (SweepEnabled)
-                UpdateSweep();
+            SweepCounter--;
         }
     }
 

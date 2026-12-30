@@ -244,7 +244,7 @@ public sealed class SnesLogger(Snes snes)
         return (data, access, op, size);
     }
 
-    public void Log(int hpos)
+    public void Log()
     {
         if (!LogMain) return;
         if (Outfile != null && Outfile.BaseStream.CanWrite)
@@ -254,9 +254,8 @@ public sealed class SnesLogger(Snes snes)
         }
     }
 
-    public void LogSaOne(int hpos)
+    public void LogSaOne()
     {
-        if (!LogSa1) return;
         if (Outfile != null && Outfile.BaseStream.CanWrite)
         {
             var (disasm, _, _, _) = Disassemble((int)(Snes?.Sa1?.PBPC), true);

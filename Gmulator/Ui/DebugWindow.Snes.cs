@@ -61,7 +61,7 @@ internal class SnesDebugWindow : DebugWindow<Snes>
         MemRegions =
         [
             new("Work", mmu.ReadWram, mmu.WriteWram, 0x7e0000, 0x20000, 6, BpType.WramRead | BpType.WramWrite, RamType.Wram),
-            new("Save", Mapper.ReadSram, Mapper.WriteSram, 0x0000, 0, 0,  BpType.SramWrite | BpType.SramRead, RamType.Sram),
+            new("Save", Mapper.ReadSram, mmu.WriteByte, 0x0000, 0, 0,  BpType.SramWrite | BpType.SramRead, RamType.Sram),
             new("Video", Ppu.ReadByte, Ppu.WriteByte, 0x0000, 0x10000, 4, BpType.VramWrite | BpType.VramRead, RamType.Vram),
             new("Oam", Ppu.ReadOram,Ppu.WriteOram, 0x0000, 0x220, 3, BpType.OramWrite | BpType.OramRead, RamType.Oram),
             new("Color", Ppu.ReadCram ,Ppu.WriteCram, 0x0000, 0x200, 3, BpType.CramWrite | BpType.CramRead, RamType.Cram),
@@ -77,8 +77,8 @@ internal class SnesDebugWindow : DebugWindow<Snes>
         }
         else
         {
-            MemRegions[1] = new("Save", Mapper.ReadSram, Mapper.WriteSram, 0x0000, Mapper.Sram.Length, $"{Mapper.Sram.Length}".Length, BpType.SramWrite | BpType.SramRead, RamType.Sram);
-            MemRegions.Add(new("Prg", Mapper.Read, SnesMapper.Write, 0x0000, Mapper.Rom.Length, 6, BpType.CodeExec, RamType.Rom));
+            MemRegions[1] = new("Save", mmu.ReadSram, mmu.WriteByte, 0x0000, Mapper.Sram.Length, $"{Mapper.Sram.Length}".Length, BpType.SramWrite | BpType.SramRead, RamType.Sram);
+            MemRegions.Add(new("Prg", mmu.ReadPrg, (_, _) => { }, 0x0000, Mapper.Rom.Length, 6, BpType.CodeExec, RamType.Rom));
         }
 
         MemRegions.Add(new("Register", null, null, -1, -1, -1, BpType.RegWrite | BpType.RegRead, RamType.Register));
@@ -87,6 +87,7 @@ internal class SnesDebugWindow : DebugWindow<Snes>
 
     public override void Draw(Texture2D texture, float menuheight)
     {
+        SelectedCpu = CpuType.None;
         base.Draw(texture, menuheight);
         DrawDebugger(Cpu.PBPC, Logger.LogMain, CpuType.Snes);
         DrawCoProcessors();
@@ -115,26 +116,28 @@ internal class SnesDebugWindow : DebugWindow<Snes>
         //ImGui.SetNextWindowSize(new(393, 374));
         ImGui.Begin("Co Processors");
         {
-            int index = 0;
-            int[] widths = [210, 60, 100];
+            int index;
             const int MaxColumns = 2;
-            DrawButtons(SpcLogger.Logging, CoCpu);
+            //DrawButtons(SpcLogger.Logging, SelectedCpu);
 
             if (ImGui.BeginTabBar("##cocputabs"))
             {
-                var snes = (Console as Snes);
+                var snes = Console;
                 if (ImGui.BeginTabItem("Spc"))
                 {
+                    bool isFocused = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
+                    DrawButtons(SpcLogger.Logging, CpuType.Spc);
                     if (ImGui.BeginTable("##spctable", MaxColumns, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg))
                     {
 
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 210);
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch);
 
-                        SelectedCpu = CpuType.Spc;
-                        index = GetCpuIndex();
+                        if (isFocused)
+                            SelectedCpu = CpuType.Spc;
+                        index = GetCpuIndex(CpuType.Spc);
 
-                        SnesSpc spc = (Console as Snes).Spc;
+                        SnesSpc spc = Console.Spc;
                         ImGui.TableNextColumn();
 
                         DrawDisassembly(spc.PC, index);
@@ -142,22 +145,24 @@ internal class SnesDebugWindow : DebugWindow<Snes>
                         ImGui.TableNextColumn();
 
                         DrawCpuInfo(spc);
-                        DrawBreakpoints((int)SelectedCpu);
+                        DrawBreakpoints((int)CpuType.Spc);
 
                         ImGui.EndTable();
                     }
                     ImGui.EndTabItem();
                 }
 
-                if (snes.Mapper.Coprocessor == SnesMapper.Sa1 && ImGui.BeginTabItem("Sa1"))
+                if (Console.Sa1 != null && ImGui.BeginTabItem("Sa1"))
                 {
+                    DrawButtons(snes.Logger.LogSa1, CpuType.Sa1);
                     if (ImGui.BeginTable("##sa1table", MaxColumns, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg))
                     {
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 210);
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch);
 
-                        SelectedCpu = CpuType.Sa1;
-                        index = GetCpuIndex();
+                        if (ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
+                            SelectedCpu = CpuType.Sa1;
+                        index = GetCpuIndex(CpuType.Sa1);
 
                         SnesSa1 sa1 = snes.Sa1;
                         ImGui.TableNextColumn();
@@ -169,29 +174,32 @@ internal class SnesDebugWindow : DebugWindow<Snes>
                         ImGui.TableNextColumn();
 
                         DrawCpuInfo(sa1);
-                        DrawBreakpoints((int)SelectedCpu);
+                        DrawBreakpoints((int)CpuType.Sa1);
 
                         ImGui.EndTable();
                     }
                     ImGui.EndTabItem();
                 }
 
-                if (Console is Snes { Mapper.Coprocessor: SnesMapper.Gsu } snesgsu && ImGui.BeginTabItem("Gsu"))
+                if (Console.Gsu != null && ImGui.BeginTabItem("Gsu"))
                 {
+                    DrawButtons(GsuLogger.Logging, CpuType.Gsu);
                     if (ImGui.BeginTable("##gsutable", MaxColumns, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg))
                     {
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 210);
                         ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthStretch);
 
-                        SelectedCpu = CpuType.Gsu;
+                        if (ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
+                            SelectedCpu = CpuType.Gsu;
 
-                        ImGui.SetColumnWidth(0, 210);
-                        SnesGsu gsu = snesgsu.Gsu;
-                        DrawButtons(GsuLogger.Logging, SelectedCpu);
-                        DrawDisassembly(snesgsu.Gsu.PC, index);
+                        ImGui.TableNextColumn();
+                        SnesGsu gsu = snes.Gsu;
+
+                        index = GetCpuIndex(CpuType.Gsu);
+                        DrawDisassembly(snes.Gsu.PC, index);
                         ImGui.TableNextColumn();
                         DrawCpuInfo(gsu);
-                        DrawBreakpoints((int)SelectedCpu);
+                        DrawBreakpoints((int)CpuType.Gsu);
                         ImGui.EndTable();
                     }
                     ImGui.EndTabItem();
@@ -327,9 +335,35 @@ internal class SnesDebugWindow : DebugWindow<Snes>
         switch (SelectedCpu)
         {
             case CpuType.Sa1:
+                SpcLogger.Log();
+                Console.DbgState = DebugState.Running;
+                Console.Sa1.DbgState = DebugState.Running;
+                Console.Sa1.Step(Console.Ppu.Cycles);
+
+                Console.DbgState = DebugState.StepSa1;
+                Console.Sa1.DbgState = DebugState.StepSa1;
+                Console.Sa1.StepSingle();
+
+                ulong targetSa1 = Console.Sa1.Cycles << 1;
+                while (Console.Ppu.Cycles < targetSa1 && !Console.Ppu.FrameReady)
+                {
+                    Console.Cpu.Step();
+                    Console.Run = false;
+                }
+                Console.DbgState = DebugState.Break;
+                Console.Sa1.DbgState = DebugState.Break;
                 break;
             case CpuType.Spc:
                 SpcLogger.Log();
+                Console.Spc.StepSingle();
+
+                ulong target = Console.Apu.GetMasterCycles();
+                while (Console.Ppu.Cycles < target && !Console.Ppu.FrameReady)
+                {
+                    Console.Cpu.Step();
+                    Console.Run = false;
+                }
+                Console.DbgState = DebugState.Break;
                 break;
             case CpuType.Gsu:
                 Console.DbgState = DebugState.StepGsu;
@@ -356,7 +390,7 @@ internal class SnesDebugWindow : DebugWindow<Snes>
                 }
                 else
                     StepInto();
-                Logger.Log(Ppu.HPos);
+                Logger.Log();
                 break;
             }
             case CpuType.Sa1:
@@ -371,7 +405,7 @@ internal class SnesDebugWindow : DebugWindow<Snes>
                 }
                 else
                     StepInto();
-                Logger.Log(Ppu.HPos);
+                Logger.Log();
                 break;
             }
             case CpuType.Spc:

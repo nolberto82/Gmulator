@@ -39,12 +39,19 @@ public class GbcApu : IApu, ISaveState
         Noise = new(gbc);
         SamplesCpu = cpuclock / SampleRate;
 
-        gbc.CpuMap.Set(0x00, 0x01, 0xff24, 0xff26, Read, Write, RamType.Register, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff10, 0xff14, RamType.Register, Kind.Apu, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff16, 0xff19, RamType.Register, Kind.Apu, 1);
+        gbc.CpuMap.Set(0x00, 0x00, 0xff1a, 0xff1e, RamType.Register, Kind.Apu, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff20, 0xff23, RamType.Register, Kind.Apu, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff24, 0xff26, RamType.Register, Kind.Apu, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff30, 0xff3f, RamType.Register, Kind.Apu, 1);
     }
 
     public void Step(int cycles)
     {
-        if ((_nr52 & 0x80) == 0) return;
+        if ((_nr52 & 0x80) == 0)
+            return;
+
         Square1.Step(1, cycles);
         Square2.Step(2, cycles);
         Wave.Step(3, cycles);
@@ -124,38 +131,50 @@ public class GbcApu : IApu, ISaveState
         }
     }
 
-    public int Read(int a) => a switch
+    public int Read(int addr) => addr switch
     {
+        <= 0xff14 => Square1.Read(addr),
+        <= 0xff19 => Square2.Read(addr),
+        <= 0xff1e => Wave.Read(addr),
+        <= 0xff23 => Noise.Read(addr),
         0xff24 => _nr50,
         0xff25 => _nr51,
         0xff26 => (byte)(_nr52 | 0x70),
+        >= 0xff30 and <= 0xff3f => Wave.ReadWaveRam(addr),
         _ => 0,
     };
 
-    public void Write(int a, int v)
+    public void Write(int addr, int value)
     {
-        switch (a)
+        switch (addr)
         {
+            case <= 0xff14: Square1.Write(addr, value); break;
+            case <= 0xff19: Square2.Write(addr, value); break;
+            case <= 0xff1e: Wave.Write(addr, value); break;
+            case <= 0xff23: Noise.Write(addr, value); break;
             case 0xff24:
-                _volumeRight = (byte)(v & 0x07);
-                _volumeLeft = (byte)((v & 0x70) >> 4);
-                _nr50 = v;
+                _volumeRight = (byte)(value & 0x07);
+                _volumeLeft = (byte)((value & 0x70) >> 4);
+                _nr50 = value;
                 break;
             case 0xff25:
-                Square1.RightOn = (v & 0x01) != 0;
-                Square2.RightOn = (v & 0x02) != 0;
-                Wave.RightOn = (v & 0x04) != 0;
-                Noise.RightOn = (v & 0x08) != 0;
-                Square1.LeftOn = (v & 0x10) != 0;
-                Square2.LeftOn = (v & 0x20) != 0;
-                Wave.LeftOn = (v & 0x40) != 0;
-                Noise.LeftOn = (v & 0x80) != 0;
-                _nr51 = v;
+                Square1.RightOn = (value & 0x01) != 0;
+                Square2.RightOn = (value & 0x02) != 0;
+                Wave.RightOn = (value & 0x04) != 0;
+                Noise.RightOn = (value & 0x08) != 0;
+                Square1.LeftOn = (value & 0x10) != 0;
+                Square2.LeftOn = (value & 0x20) != 0;
+                Wave.LeftOn = (value & 0x40) != 0;
+                Noise.LeftOn = (value & 0x80) != 0;
+                _nr51 = value;
                 break;
             case 0xff26:
-                _nr52 = (byte)(v & 0x80);
-                if ((v & 0x80) == 0)
+                _nr52 = (byte)(value & 0x80);
+                if ((value & 0x80) == 0)
                     Reset();
+                break;
+            case >= 0xff30 and <= 0xff3f:
+                Wave.WriteWaveRam(addr, value);
                 break;
         }
     }

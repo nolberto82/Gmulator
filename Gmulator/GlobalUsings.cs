@@ -8,3 +8,4 @@ global using static Gmulator.Shared.ByteExtensions;
 global using static Gmulator.Shared.Constants;
 global using static Gmulator.Shared.EmuState;
 global using static Gmulator.Ui.GuiUtils;
+global using static Gmulator.Shared.MemoryMap;

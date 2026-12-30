@@ -47,7 +47,7 @@ public partial class NesCpu : EmuState, ICpu
     public Action Tick { get; set; }
 
     private readonly Nes Nes;
-    private List<MemoryHandler> MemoryHandlers;
+    private MemoryHandler[] MemoryHandlers;
 
     public NesCpu(Nes nes)
     {
@@ -67,7 +67,7 @@ public partial class NesCpu : EmuState, ICpu
     {
         Cycles++;
         PpuStep(3);
-        byte value = (byte)(Mmu.ReadByte(addr) & 0xff);
+        byte value = (byte)Mmu.ReadByte(addr);
         Nes.Debugger.Watchpoint(addr, value, CpuType.Nes, false);
         return value;
     }
@@ -358,7 +358,8 @@ public partial class NesCpu : EmuState, ICpu
 
     private void Lda(int mode)
     {
-        A = TickRead(AddrModeR(mode));
+        int addr = AddrModeR(mode);
+        A = TickRead(addr);
         SetFlag(A == 0, FZ);
         SetFlag(A & 0x80, FN);
     }
@@ -764,7 +765,7 @@ public partial class NesCpu : EmuState, ICpu
         return 0;
     }
 
-    public void Reset(List<MemoryHandler> handlers)
+    public void Reset(MemoryHandler[] handlers)
     {
         Flags[2] = true;
         Flags[5] = true;

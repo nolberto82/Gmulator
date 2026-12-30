@@ -2,7 +2,10 @@
 using Gmulator.Core.Snes.Sa1;
 using Gmulator.Core.Snes.Spc;
 using Gmulator.Interfaces;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Debugger = Gmulator.Shared.Debugger;
 
 namespace Gmulator.Core.Snes;
 
@@ -23,10 +26,11 @@ public sealed class Snes : Emulator, IConsole
     public SnesSpcLogger SpcLogger;
     public SnesGsuLogger GsuLogger;
     public MemoryMap CpuMap;
-
+    private bool _hasRawCheats;
     private readonly List<float> AudioSamples = [];
 
-    public bool IsSpc => field;
+    public bool DmaEnabled;
+
 
     public Debugger Debugger { get; set; }
     public DebugState DbgState { get; set; }
@@ -58,75 +62,96 @@ public sealed class Snes : Emulator, IConsole
 
         Buttons = new bool[16];
         Joypad = new();
-
-#if DEBUG || DECKDEBUG
-        //Debugger.Launch();
-#endif
     }
 
     public override void RunFrame(bool opened, bool render)
     {
-        if (!opened && (DbgState == DebugState.Running ||
-            DbgState == DebugState.StepMain || DbgState == DebugState.StepSa1 ||
-            DbgState == DebugState.StepGsu || DbgState == DebugState.StepSpc))
+        if (CheatsChanged)
         {
+            RefreshCheatPages();
+            CheatsChanged = false;
+        }
+
+        if (!opened && (DbgState == DebugState.Running || DbgState == DebugState.StepMain || DbgState == DebugState.StepSa1 || DbgState == DebugState.StepGsu || DbgState == DebugState.StepSpc))
+        {
+            SnesCpu cpu = Cpu;
             SnesPpu ppu = Ppu;
-            while (!Ppu.FrameReady)
+
+            ppu.SkipRender = !render;
+            Dsp.SkipAudio = FastForward && !render;
+
+            bool hasLuaExec = Lua != null && Lua.HasExecHooks;
+
+            if (!Debug)
             {
-                if (Debug)
+                while (!ppu.FrameReady)
                 {
-                    int pc = Cpu.PBPC;
-                    if (Cpu.StepEnd(DbgState) || Spc.StepEnd(DbgState))
-                    {
-                        DbgState = DebugState.Break;
-                    }
-
-                    Logger.Log(ppu.HPos);
-
-                    if (Mapper.Coprocessor == SnesMapper.Gsu && DbgState == DebugState.StepGsu)
-                    {
-                        Gsu.Exec(true);
-                        DbgState = DebugState.Break;
-                    }
-
-                    if (Breakpoints.Count > 0 && DbgState == DebugState.Running)
-                    {
-                        if (!Run && Debugger.Execute(pc, CpuType.Snes))
-                            DbgState = DebugState.Break;
-                    }
-
-                    if (!Run && Sa1?.DbgState == DebugState.Break)
-                        DbgState = DebugState.Break;
-
-                    if (DbgState == DebugState.Break)
-                        break;
+                    cpu.Step();
+                    if (hasLuaExec)
+                        RunLua();
                 }
+            }
+            else
+            {
+                while (!ppu.FrameReady)
+                {
+                    if (Debug)
+                    {
+                        int pc = Cpu.PBPC;
+                        if (Cpu.StepEnd(DbgState) || Spc.StepEnd(DbgState))
+                        {
+                            DbgState = DebugState.Break;
+                        }
 
-                RunLua();
-                Cpu.Step();
-                Run = false;
+                        Logger.Log();
+
+                        if (Mapper.Coprocessor == SnesMapper.Gsu && DbgState == DebugState.StepGsu)
+                        {
+                            //Gsu.Step(true);
+                            DbgState = DebugState.Break;
+                        }
+
+                        if (Breakpoints.Count > 0 && DbgState == DebugState.Running)
+                        {
+                            if (!Run)
+                                Debugger.Execute(pc, CpuType.Snes);
+                        }
+
+                        if (!Run && Sa1?.DbgState == DebugState.Break)
+                            DbgState = DebugState.Break;
+
+                        if (DbgState == DebugState.Break)
+                            break;
+                    }
+
+                    RunLua();
+                    cpu.Step();
+                    Run = false;
+                }
             }
 
             ppu.FrameReady = false;
 
-            if (Cheats.Count != 0)
+            if (_hasRawCheats)
                 ApplyRawCheats();
 
             if (render)
+            {
                 UpdateTexture(Screen.Texture, Ppu.ScreenBuffer);
 
-            float[] dspSamples = Dsp.GetSamples();
-            int totalSamples = AudioSamples.Count + dspSamples.Length;
-            if (totalSamples >= SnesMaxSamples)
-            {
-                float[] outputSamples = new float[totalSamples];
-                AudioSamples.CopyTo(outputSamples, 0);
-                Array.Copy(dspSamples, 0, outputSamples, AudioSamples.Count, dspSamples.Length);
-                Audio.Update(outputSamples);
-                AudioSamples.Clear();
+                ReadOnlySpan<float> dspSamples = Dsp.GetSamples();
+                int totalSamples = AudioSamples.Count + dspSamples.Length;
+                if (totalSamples >= SnesMaxSamples)
+                {
+                    AudioSamples.AddRange(dspSamples);
+                    Audio.Update(CollectionsMarshal.AsSpan(AudioSamples));
+                    AudioSamples.Clear();
+                }
+                else
+                    AudioSamples.AddRange(dspSamples);
             }
             else
-                AudioSamples.AddRange(dspSamples);
+                Dsp.ClearSamples();
         }
     }
 
@@ -137,33 +162,48 @@ public sealed class Snes : Emulator, IConsole
             Lua?.OnExec(Sa1.PBPC);
     }
 
-    public int ReadOp(int a)
+    public int ReadOp(int addr)
     {
-        return Mmu.ReadByte(a);
+        return Mmu.ReadByte(addr);
     }
 
-    public int ReadMemory(int addr)
+    public override void RefreshCheatPages()
     {
-        addr &= 0xffffff;
-        int value = Mmu.ReadByte(addr);
-        value = ApplyGameGenieCheats(addr, value);
-        if (Debug)
-            Debugger.Watchpoint(addr, value, CpuType.Snes, false);
-        return value;
+        SetGameGeniePatches(CpuMap.Handlers);
+        if (Sa1 != null)
+            SetGameGeniePatches(Sa1.Sa1Map.Handlers);
     }
 
-    internal void WriteMemory(int addr, int value)
+    private void SetGameGeniePatches(MemoryHandler[] handlers)
     {
-        Mmu.WriteByte(addr, value);
-        if (Debug)
-            Debugger.Watchpoint(addr, value, CpuType.Snes, true);
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            if (handlers[i].Kind == Kind.CheatRom)
+                handlers[i].Kind = Kind.Rom;
+        }
+
+        foreach (var cheat in Cheats.Values)
+        {
+            if (!_hasRawCheats)
+                _hasRawCheats = cheat.Type != GameGenie;
+
+            if (!cheat.Enabled || cheat.Type != GameGenie)
+                continue;
+
+            int bank00 = (cheat.Address & 0xFFFFFF) >> 12;
+            int bank80 = (cheat.Address80 & 0xFFFFFF) >> 12;
+
+            if (handlers[bank00].Kind == Kind.Rom)
+                handlers[bank00].Kind = Kind.CheatRom;
+
+            if (handlers[bank80].Kind == Kind.Rom)
+                handlers[bank80].Kind = Kind.CheatRom;
+        }
     }
 
-    public void HandleDma() => Dma.HandleDma();
-
-    public int ReadWord(int a) => (ushort)(ReadOp(a) | ReadOp(a + 1) << 8);
-    public int ReadLong(int a) => ReadOp(a) | ReadOp(a + 1) << 8 | ReadOp(a + 2) << 16;
-    public int ReadVram(int a) => Ppu.Read(a) & 0xff;
+    public int ReadWord(int addr) => (ushort)(ReadOp(addr) | ReadOp(addr + 1) << 8);
+    public int ReadLong(int addr) => ReadOp(addr) | ReadOp(addr + 1) << 8 | ReadOp(addr + 2) << 16;
+    public int ReadVram(int addr) => Ppu.Read(addr) & 0xff;
 
     public override void Reset(string name, bool reset)
     {
@@ -189,21 +229,13 @@ public sealed class Snes : Emulator, IConsole
 
         if (Mapper != null)
         {
-            CpuMap.Register(0x00, 0x3f, 0x2000, 0x21ff, Ppu.Read, Ppu.Write);
-            CpuMap.Register(0x80, 0xbf, 0x2000, 0x21ff, Ppu.Read, Ppu.Write);
-            CpuMap.Register(0x00, 0x3f, 0x4200, 0x42ff, Ppu.ReadIO, Ppu.WriteIO);
-            CpuMap.Register(0x80, 0xbf, 0x4200, 0x42ff, Ppu.ReadIO, Ppu.WriteIO);
-
-            CpuMap.Wram(0x00, 0x3f, 0x0000, 0x1fff, Mmu.ReadWram, Mmu.WriteWram);
-            CpuMap.Wram(0x80, 0xbf, 0x0000, 0x1fff, Mmu.ReadWram, Mmu.WriteWram);
-            CpuMap.Wram(0x7e, 0x7f, 0x0000, 0xffff, Mmu.ReadWram, Mmu.WriteWram);
-
             if (Mapper.Coprocessor == SnesMapper.Sa1)
                 Sa1 ??= new(this);
             else if (Mapper.Coprocessor == SnesMapper.Gsu)
                 Gsu ??= new(this);
 
             Mapper.Reset(this);
+            RefreshCheatPages();
 
 #if DEBUG || RELEASE
             DebugWindow = new SnesDebugWindow(this);
@@ -306,6 +338,7 @@ public sealed class Snes : Emulator, IConsole
     public override void Close()
     {
         SaveBreakpoints(Mapper?.Name);
+        Cpu.Dispose();
     }
 
     public void SetActions()
@@ -329,9 +362,8 @@ public sealed class Snes : Emulator, IConsole
     public byte ApplyGameGenieCheats(int addr, int value)
     {
         if (Cheats.Count == 0 && Mmu.RamType != RamType.Rom) return (byte)value;
-        var addr00 = addr & 0x7fffff;
-        var addr80 = addr | 0x800000;
-        if (Cheats.TryGetValue((addr00, addr80), out var res) && res.Enabled && res.Type == GameGenie)
+        var addr00 = addr & 0xffffff;
+        if (Cheats.TryGetValue(addr00, out var res) && res.Enabled && res.Type == GameGenie)
             return res.Value;
         return (byte)value;
     }

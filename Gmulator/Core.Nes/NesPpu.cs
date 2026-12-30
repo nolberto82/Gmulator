@@ -7,7 +7,7 @@ namespace Gmulator.Core.Nes
     {
         private readonly int[] MirrorNt0 = [0, 0, 0, 0];
         private readonly int[] MirrorNt1 = [1, 1, 1, 1];
-        private List<MemoryHandler> MemoryHandlers;
+        private MemoryHandler[] MemoryHandlers;
 
         public byte[] Vram { get; private set; } = new byte[0x4000];
         public byte[] Oram { get; private set; } = new byte[0x100];
@@ -69,15 +69,15 @@ namespace Gmulator.Core.Nes
 
         private LuaManager Lua => Nes.Lua;
 
-        private enum CycleState
-        {
-            Start = 1, End = 257, Pre1 = 321, Pre2 = 336,
-        }
+        private const int CycleStart = 1;
+        private const int CycleEnd = 257;
+        private const int CyclePre1 = 321;
+        private const int CyclePre2 = 336;
 
-        private enum ScanlineState
-        {
-            End = 239, Idle = 240, Vblank = 241, Pre = -1
-        }
+        private const int ScanlineEnd = 239;
+        private const int ScanlineIdle = 240;
+        private const int ScanlineVblank = 241;
+        private const int ScanlinePre = -1;
 
         private int ScanlineFrameEnd;
 
@@ -93,6 +93,8 @@ namespace Gmulator.Core.Nes
         public uint[] NametableBuffer { get; private set; } = new uint[NesWidth * NesWidth * 4];
         private uint[] _screenBuffer;
         public ReadOnlySpan<uint> ScreenBuffer => _screenBuffer;
+
+        public bool SkipRender { get; internal set; }
 
         private Action<uint[]> UpdateScreen;
 
@@ -124,13 +126,13 @@ namespace Gmulator.Core.Nes
 
             _screenBuffer = new uint[NesWidth * NesHeight * 4];
 
-            MemoryHandlers = [];
+            MemoryHandlers = new MemoryHandler[0x4000];
             for (int i = 0; i < 0x4000; i++)
             {
-                MemoryHandlers.Add(new(0, a => 0, (a, v) => { }, RamType.None));
+                MemoryHandlers[i] = new();
             }
 
-            nes.CpuMap.Set(0x00, 0x01, 0x0000, 0x3fff, Read, Write, RamType.Vram, 1);
+            nes.CpuMap.Set(0x00, 0x01, 0x0000, 0x3fff, RamType.Vram, Kind.Ppu, 1);
         }
 
         public void Reset()
@@ -159,15 +161,18 @@ namespace Gmulator.Core.Nes
 
         public void Step(int cycles)
         {
-            Apu.Step(1);
+            int apuCycles = cycles / 3;
+            if (apuCycles > 0)
+                Apu.Step(apuCycles);
+
             while (cycles-- > 0)
             {
-                if ((Scanline < 240 || Scanline == (int)ScanlineState.Pre) && Cycle == 324 && IsRendering)
+                if ((Scanline < 240 || Scanline == ScanlinePre) && Cycle == 324 && IsRendering)
                     Mmu.Mapper.Scanline();
 
-                if (Scanline >= 0 && Scanline <= (int)ScanlineState.End && IsRendering)
+                if (Scanline >= 0 && Scanline <= ScanlineEnd && IsRendering)
                 {
-                    if ((Cycle >= (int)CycleState.Start && Cycle < (int)CycleState.End) || (Cycle >= (int)CycleState.Pre1 && Cycle <= (int)CycleState.Pre2))
+                    if ((Cycle >= CycleStart && Cycle < CycleEnd) || (Cycle >= CyclePre1 && Cycle <= CyclePre2))
                     {
                         GetTiles();
                         RenderPixels();
@@ -188,28 +193,30 @@ namespace Gmulator.Core.Nes
                     if (Cycle == 256)
                         _vramAddr = _vramAddr & ~0x41f | _tempAddr & 0x41f;
                 }
-                else if (Scanline == (int)ScanlineState.Idle)
+                else if (Scanline == ScanlineIdle)
                 {
                     if (Cycle == 1)
                     {
                         FrameCounter++;
                     }
                 }
-                else if (Scanline == (int)ScanlineState.Vblank)
+                else if (Scanline == ScanlineVblank)
                 {
                     if (Cycle == 0)
                     {
                         _vBlank = true;
                         if (_nmi && !NoNmi)
                             Nes.Cpu.NmiTriggered = 1;
-                        UpdateScreen(_screenBuffer);
+
+                        if (!SkipRender)
+                            UpdateScreen(_screenBuffer);
                     }
                 }
-                else if (Scanline == (int)ScanlineState.Pre)
+                else if (Scanline == ScanlinePre)
                 {
                     if (IsRendering)
                     {
-                        if (Cycle >= (int)CycleState.Start && Cycle <= (int)CycleState.End || Cycle >= (int)CycleState.Pre1 && Cycle <= (int)CycleState.Pre2)
+                        if (Cycle >= CycleStart && Cycle <= CycleEnd || Cycle >= CyclePre1 && Cycle <= CyclePre2)
                             GetTiles();
 
                         //copy horizontal bits
@@ -244,6 +251,92 @@ namespace Gmulator.Core.Nes
             }
             Totalcycles++;
             Cycles++;
+        }
+
+        private void RenderPixels()
+        {
+            int x = Cycle - 1;
+            int y = Scanline;
+            int bg_pixel = 0;
+            int bg_pal = 0;
+            int spr_pixel = 0;
+            int spr_pal = 0;
+            int attrib = 0;
+
+            int fx_shift = 15 - _fineX;
+            int at_shift = 7 - _fineX;
+
+            if (_background && (x >= 8 || _backgroundLeft))
+            {
+                bg_pixel = ((_bgShiftLo >> fx_shift) & 1) | (((_bgShiftHi >> fx_shift) & 1) << 1);
+                bg_pal = ((_atShiftLo >> at_shift) & 1) | (((_atShiftHi >> at_shift) & 1) << 1);
+                bg_pal &= 3;
+            }
+
+            if (_sprite && !(x < 8 && !_spriteLeft))
+            {
+                int bgaddr = _sprTable ? 0x1000 : 0x0000;
+                int spriteCount = SpriteScan.Count;
+                for (int i = 0; i < spriteCount; i++)
+                {
+                    var spr = SpriteScan[i];
+                    int tile = spr.Tile;
+                    attrib = spr.Attrib;
+                    int fx = x - spr.X;
+                    int fy = (y - (spr.Y + 1)) & (_spriteSize ? 15 : 7);
+
+                    if (spr.X == 255 || spr.Y > 238 || fx < 0 || fx > 7)
+                        continue;
+
+                    if ((attrib & 0x40) == 0) fx = 7 - fx;
+                    if ((attrib & 0x80) != 0) fy = (_spriteSize ? 15 : 7) - fy;
+
+                    int spraddr;
+                    if (_spriteSize)
+                        spraddr = ((tile & 1) * 0x1000) + ((tile & 0xfe) * 16) + fy + (fy & 8);
+                    else
+                        spraddr = bgaddr + tile * 16 + fy;
+
+                    int spr_lo = Read(spraddr);
+                    int spr_hi = Read(spraddr + 8);
+                    spr_pixel = (spr_lo >> fx & 1) | ((spr_hi >> fx & 1) << 1);
+
+                    if (spr_pixel == 0) continue;
+
+                    if (!_sprite0hit && spr.Id == 0 && _background && bg_pixel != 0 && x != 255)
+                        _sprite0hit = true;
+
+                    spr_pal = attrib & 3;
+                    break;
+                }
+            }
+
+            if (!SkipRender)
+            {
+                int offset = 0;
+                if (bg_pixel != 0 && spr_pixel != 0)
+                {
+                    offset = ((attrib & 0x20) == 0)
+                        ? spr_pixel + spr_pal * 4 + 0x10
+                        : bg_pixel + bg_pal * 4;
+                }
+                else if (bg_pixel != 0)
+                {
+                    offset = bg_pixel + bg_pal * 4;
+                }
+                else if (spr_pixel != 0)
+                {
+                    offset = spr_pixel + spr_pal * 4 + 0x10;
+                }
+
+                int paletteIndex = Read(0x3f00 + offset);
+                if ((uint)paletteIndex >= (uint)pixPalettes.Length)
+                    paletteIndex %= pixPalettes.Length;
+
+                _screenBuffer[y * 256 + x] = pixPalettes[paletteIndex];
+            }
+
+            UpdateRegisters();
         }
 
         public int ReadRegister(int addr)
@@ -370,7 +463,7 @@ namespace Gmulator.Core.Nes
             }
         }
 
-        public void Write4014(int addr, int value) //4014
+        public void Write4014(byte value) //4014
         {
             for (int i = 0; i < 256; i++)
             {
@@ -387,89 +480,6 @@ namespace Gmulator.Core.Nes
             else
                 Step(3);
             Totalcycles++;
-        }
-
-        private void RenderPixels()
-        {
-            int x = Cycle - 1;
-            int y = Scanline;
-            int bg_pixel = 0;
-            int bg_pal = 0;
-            int spr_pixel = 0;
-            int spr_pal = 0;
-            int attrib = 0;
-
-            int fx_shift = 15 - _fineX;
-            int at_shift = 7 - _fineX;
-
-            if (_background && (x >= 8 || _backgroundLeft))
-            {
-                bg_pixel = ((_bgShiftLo >> fx_shift) & 1) | (((_bgShiftHi >> fx_shift) & 1) << 1);
-                bg_pal = ((_atShiftLo >> at_shift) & 1) | (((_atShiftHi >> at_shift) & 1) << 1);
-                bg_pal &= 3;
-            }
-
-            if (_sprite && !(x < 8 && !_spriteLeft))
-            {
-                int bgaddr = _sprTable ? 0x1000 : 0x0000;
-                int spriteCount = SpriteScan.Count;
-                for (int i = 0; i < spriteCount; i++)
-                {
-                    var spr = SpriteScan[i];
-                    int tile = spr.Tile;
-                    attrib = spr.Attrib;
-                    int fx = x - spr.X;
-                    int fy = (y - (spr.Y + 1)) & (_spriteSize ? 15 : 7);
-
-                    if (spr.X == 255 || spr.Y > 238 || fx < 0 || fx > 7)
-                        continue;
-
-                    if ((attrib & 0x40) == 0) fx = 7 - fx;
-                    if ((attrib & 0x80) != 0) fy = (_spriteSize ? 15 : 7) - fy;
-
-                    int spraddr;
-                    if (_spriteSize)
-                        spraddr = ((tile & 1) * 0x1000) + ((tile & 0xfe) * 16) + fy + (fy & 8);
-                    else
-                        spraddr = bgaddr + tile * 16 + fy;
-
-                    int spr_lo = Read(spraddr);
-                    int spr_hi = Read(spraddr + 8);
-                    spr_pixel = (spr_lo >> fx & 1) | ((spr_hi >> fx & 1) << 1);
-
-                    if (spr_pixel == 0) continue;
-
-                    if (!_sprite0hit && spr.Id == 0 && _background && bg_pixel != 0 && x != 255)
-                        _sprite0hit = true;
-
-                    spr_pal = attrib & 3;
-                    break;
-                }
-            }
-
-            int offset = 0;
-            if (bg_pixel != 0 && spr_pixel != 0)
-            {
-                offset = ((attrib & 0x20) == 0)
-                    ? spr_pixel + spr_pal * 4 + 0x10
-                    : bg_pixel + bg_pal * 4;
-            }
-            else if (bg_pixel != 0)
-            {
-                offset = bg_pixel + bg_pal * 4;
-            }
-            else if (spr_pixel != 0)
-            {
-                offset = spr_pixel + spr_pal * 4 + 0x10;
-            }
-
-            int paletteIndex = Read(0x3f00 + offset);
-            if ((uint)paletteIndex >= (uint)pixPalettes.Length)
-                paletteIndex %= pixPalettes.Length;
-
-            _screenBuffer[y * 256 + x] = pixPalettes[paletteIndex];
-
-            UpdateRegisters();
         }
 
         private void EvalSprites()

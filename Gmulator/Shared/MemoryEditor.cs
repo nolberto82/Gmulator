@@ -439,12 +439,6 @@ public unsafe class MemoryEditor
         }
     }
 
-    private void AddAccessBreakpoint(BpType type, RamType ramType, int index, string access)
-    {
-        //if (TryHexParse(AddrInputBuf, out var addr))
-        //    AddBreakpoint(addr & 0xff0000 | addr & 0xffff, type, ramType, index, access, -1, false);
-    }
-
     // FIXME: We should have a way to retrieve the text edit cursor position more easily in the API, this is rather tedious. This is such a ugly mess we may be better off not using InputText() at all here.
     public static int Callback(ImGuiInputTextCallbackData* userdata)
     {
@@ -456,8 +450,12 @@ public unsafe class MemoryEditor
         {
             /// When not editing a byte, always rewrite its content (this is a bit tricky, since InputText technically "owns" the master copy of the buffer we edit it in there)
             data.DeleteChars(0, data.BufTextLen);
-            fixed (char* ptr = &user_data->CurrentBufOverwrite[0])
-                data.InsertChars(0, new string(ptr));
+            var span = new ReadOnlySpan<char>(user_data->CurrentBufOverwrite, 3);
+            int length = span.IndexOf('\0');
+            if (length < 0)
+                length = span.Length;
+
+            data.InsertChars(0, span[..length]);
             data.SelectionStart = 0;
             data.SelectionEnd = 2;
             data.CursorPos = 0;
@@ -519,9 +517,9 @@ public unsafe class MemoryEditor
         }
     }
 
-    private class UserData
+    private struct UserData
     {
-        public char[] CurrentBufOverwrite = new char[3];  // Input
+        public fixed char CurrentBufOverwrite[3];  // Input
         public int CursorPos;               // Output
     }
 }

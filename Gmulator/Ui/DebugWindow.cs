@@ -49,9 +49,9 @@ namespace Gmulator.Ui
 
         private Breakpoint _editedBp;
 
-        public int GetCpuIndex()
+        public int GetCpuIndex(CpuType cpuType)
         {
-            int index = Math.Abs(Array.FindIndex(Disassemble, k => k.CpuType == SelectedCpu));
+            int index = Math.Abs(Array.FindIndex(Disassemble, k => k.CpuType == cpuType));
             if (index == -1)
                 return 0;
             else
@@ -77,7 +77,7 @@ namespace Gmulator.Ui
 
         public virtual void Draw(Texture2D texture, float menuheight)
         {
-            ImGui.Begin("Screen", ImGuiWindowFlags.AlwaysAutoResize);
+            ImGui.Begin("Screen");
             {
                 if (ImGui.IsWindowFocused())
                     IsScreenWindow = true;
@@ -92,6 +92,7 @@ namespace Gmulator.Ui
         {
             if (ImGui.Begin("Processors"))
             {
+                bool isFocused = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
                 DrawButtons(logging, n);
                 if (ImGui.BeginTable("##debugtable", 2, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg))
                 {
@@ -100,9 +101,10 @@ namespace Gmulator.Ui
 
                     ImGui.TableNextColumn();
 
-                    SelectedCpu = n;
+                    if (isFocused)
+                        SelectedCpu = n;
 
-                    DrawDisassembly(pc, (int)n);
+                    DrawDisassembly(pc, 0);
                     ImGui.TableNextColumn();
                     DrawCpuInfo(Cpu);
 
@@ -122,7 +124,8 @@ namespace Gmulator.Ui
                 if (ImGui.BeginPopupContextWindow($"gotomenu{n}"))
                     JumpTo(n);
 
-                for (int i = 0; i < 15; i++)
+                int total = (int)(ImGui.GetContentRegionAvail().Y / ImGui.GetTextLineHeightWithSpacing());
+                for (int i = 0; i < total; i++)
                 {
                     var (disasm, access, op, size) = Disassemble[n].OnDisassemble(pc, false);
 
@@ -411,7 +414,7 @@ namespace Gmulator.Ui
                             bp.Enabled = enabled;
                             SaveBreakpoints(GameName);
                         }
-                        
+
                         ImGui.TableNextColumn();
 
                         if (ImGui.Selectable($"{bp.Addr:X6}"))
@@ -590,6 +593,9 @@ namespace Gmulator.Ui
 
         public virtual int Scroll(int pc, int i)
         {
+            if (JumpAddr == null || ScrollY == null || i < 0 || i >= JumpAddr.Length)
+                return pc;
+
             var jump = JumpAddr[i] > -1 ? JumpAddr[i] : pc + ScrollY[i];
             pc = !FollowPc ? (jump + ScrollY[i]) : jump;
 

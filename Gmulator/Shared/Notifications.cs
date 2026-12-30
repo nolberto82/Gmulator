@@ -62,9 +62,10 @@ internal static class Notifications
         for (int i = 0; i < Text.Count; i++)
         {
             var list = ImGui.GetForegroundDrawList();
-            var pos = ImGui.GetWindowPos();
-            var size = ImGui.GetWindowSize();
-            var fontsize = 14;
+            var pos = ImGui.GetCursorScreenPos();
+            var size = ImGui.GetContentRegionAvail();
+            var bottomY = ImGui.GetCursorScreenPos().Y + ImGui.GetContentRegionAvail().Y;
+            var fontsize = 16;
 
             Text[i].Duration -= Speed * Raylib.GetFrameTime();
             if (Text[i].Duration < 0)
@@ -73,8 +74,8 @@ internal static class Notifications
             if (Text[i].Duration != 0)
             {
                 string text = Text[i].Text;
-                list.AddRectFilled(new(pos.X, size.Y), new(pos.X + size.X, size.Y + fontsize), 0xc0000000);
-                list.AddText(ImGuiFont, fontsize, new(pos.X + 10, size.Y + fontsize - 3), 0xff00ffff, text);
+                list.AddRectFilled(new(pos.X, bottomY), new(pos.X + size.X, bottomY - fontsize), 0xc0000000);
+                list.AddText(ImGuiFont, fontsize, new(pos.X + 5, bottomY - fontsize + 2), 0xff00ffff, text);
                 break;
             }
         }

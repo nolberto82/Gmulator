@@ -12,7 +12,7 @@ public class Noise : BaseChannel, ISaveState
 
     public Noise(Gbc gbc)
     {
-        gbc.CpuMap.Set(0x00, 0x01, 0xff20, 0xff23, Read, Write, RamType.Register, 1);
+        
     }
 
     public int Read(int addr) => addr switch

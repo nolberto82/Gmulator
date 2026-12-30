@@ -1,5 +1,6 @@
 ﻿using Gmulator.Core.Snes.Spc;
 using Gmulator.Interfaces;
+using System.Runtime.CompilerServices;
 
 namespace Gmulator.Core.Snes;
 
@@ -10,16 +11,18 @@ public sealed class SnesApu : ISaveState, IApu
     private byte[] SpcIO;
     private byte[] CpuIO;
     private int[] TimerOut;
-    public byte[] Ram { get => ram; private set => ram = value; }
+    public byte[] Ram { get => _ram; private set => _ram = value; }
     public bool WriteEnabled;
     private bool ReadEnabled;
     private bool IplEnabled;
     private int DspAddr;
-    private byte[] ram;
+    private byte[] _ram;
+    private int _dspCycles = 32;
 
-    public byte[] GetRam() => ram;
+    public byte[] GetRam() => _ram;
 
     private const double apuCyclesPerMaster = 32040 * 32 / (1364 * 262 * 60.0);
+    private const ulong ApuStepFixed = 879507596682829840UL;
 
     private Snes Snes;
     private SnesSpc Spc;
@@ -28,7 +31,6 @@ public sealed class SnesApu : ISaveState, IApu
     private SnesSpcLogger Logger;
 
     private List<Breakpoint> Breakpoints;
-    private Func<int, CpuType, bool> ExecuteCheck;
     private Action<int, int, CpuType, bool> AccessCheckSpc;
 
     public SnesApu()
@@ -49,103 +51,170 @@ public sealed class SnesApu : ISaveState, IApu
         Breakpoints = snes.Breakpoints;
         if (snes.DebugWindow != null)
         {
-            ExecuteCheck = snes.Debugger.Execute;
             AccessCheckSpc = snes.Debugger.Watchpoint;
         }
     }
 
-    public void Step()
+    public ulong GetMasterCycles()
     {
-        var syncto = (ulong)(Ppu.Cycles * apuCyclesPerMaster);
+        if (Cycles == 0)
+            return 0;
+
+        return (ulong)((((UInt128)Cycles << 64) + (ApuStepFixed - 1)) / ApuStepFixed);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Step(ulong mastercycles)
+    {
+        SnesSpc spc = Spc;
+        var syncto = Math.BigMul(mastercycles, ApuStepFixed, out _);
+        if (Cycles >= syncto)
+            return;
+
         while (Cycles < syncto)
         {
-#if !DECKRELEASE
+#if !DECKRELEASE && !DECKRELEASEAOT
             if (Snes.Debug)
             {
                 DebugState state = Snes.DbgState;
                 if (Logger.Logging)
                     Logger.Log();
 
-                if (Breakpoints.Count > 0 && state == DebugState.Running)
-                    ExecuteCheck(Spc.PC, CpuType.Spc);
+                if (!Snes.Run && Breakpoints.Count > 0 && state == DebugState.Running)
+                {
+                    Snes.Debugger.Execute(Spc.PC, CpuType.Spc);
+                    state = Snes.DbgState;
+                }
 
                 if (state == DebugState.Break || state == DebugState.StepSpc)
                     return;
             }
 #endif
-            Spc.Step();
+            spc.StepBatch(syncto);
+            Snes.Run = false;
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Cycle()
     {
-        if ((Cycles & 0x1f) == 0)
-            Dsp.Cycle();
-
-        // handle timers
-        for (int i = 0; i < 3; i++)
-        {
-            if (Timers[i].Cycles == 0)
-            {
-                Timers[i].Cycles = (byte)(i == 2 ? 16 : 128);
-                if (Timers[i].Enabled)
-                {
-                    Timers[i].Divider++;
-                    if (Timers[i].Divider == Timers[i].Target)
-                    {
-                        Timers[i].Divider = 0;
-                        Timers[i].Counter++;
-                        Timers[i].Counter &= 0xf;
-                    }
-                }
-            }
-            Timers[i].Cycles--;
-        }
-
+        TickTimers();
         Cycles++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TickTimers()
+    {
+        // handle timers
+        if (Timers[0].Cycles == 0)
+        {
+            Timers[0].Cycles = 128;
+            if (Timers[0].Enabled && ++Timers[0].Divider == Timers[0].Target)
+            {
+                Timers[0].Divider = 0;
+                Timers[0].Counter = (byte)((Timers[0].Counter + 1) & 0x0f);
+            }
+        }
+        else
+            Timers[0].Cycles--;
+
+        if (Timers[1].Cycles == 0)
+        {
+            Timers[1].Cycles = 128;
+            if (Timers[1].Enabled && ++Timers[1].Divider == Timers[1].Target)
+            {
+                Timers[1].Divider = 0;
+                Timers[1].Counter = (byte)((Timers[1].Counter + 1) & 0x0f);
+            }
+        }
+        else
+            Timers[1].Cycles--;
+
+        if (Timers[2].Cycles == 0)
+        {
+            Timers[2].Cycles = 16;
+            if (Timers[2].Enabled && ++Timers[2].Divider == Timers[2].Target)
+            {
+                Timers[2].Divider = 0;
+                Timers[2].Counter = (byte)((Timers[2].Counter + 1) & 0x0f);
+            }
+        }
+        else
+            Timers[2].Cycles--;
+
+        if (--_dspCycles == 0)
+        {
+            _dspCycles = 32;
+            Dsp.Cycle();
+        }
     }
 
     public void Idle() => Cycle();
 
-    public byte Read(int a)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte Read(int addr)
     {
-        a &= 0xffff;
+        addr &= 0xffff;
         Cycle();
 #if DEBUG || RELEASE
         if (Snes.Debug)
-            AccessCheckSpc(a, -1, CpuType.Spc, false);
+            AccessCheckSpc(addr, -1, CpuType.Spc, false);
 #endif
 
-        switch (a)
+        if ((uint)(addr - 0xf0) >= 0x10 && addr < 0xffc0)
+            return _ram[addr];
+
+        return ReadSlow(addr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte ReadSlow(int addr)
+    {
+        switch (addr)
         {
             case 0xf0 or 0xf1 or 0xfa or 0xfb or 0xfc:
                 return 0x00;
             case 0xf2: return (byte)DspAddr;
             case 0xf3: return Dsp.Read(DspAddr & 0x7f);
             case >= 0xf4 and <= 0xf7:
-                return CpuIO[(byte)a - 0xf4];
+                return CpuIO[(byte)addr - 0xf4];
             case >= 0xfd and <= 0xff:
-                var v = Timers[a - 0xfd].Counter;
-                Timers[a - 0xfd].Counter = 0;
+                var v = Timers[addr - 0xfd].Counter;
+                Timers[addr - 0xfd].Counter = 0;
                 return v;
             case >= 0xffc0:
                 if (IplEnabled)
-                    return IplBootrom[a & 0x3f];
+                    return IplBootrom[addr & 0x3f];
                 break;
         }
-        return ram[a];
+        return _ram[addr];
     }
 
-    public void Write(int addr, int val, bool debug = false)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Write(int addr, int value)
     {
-        int a = addr & 0xffff;
-        byte value = (byte)val;
+        addr &= 0xffff;
+
+        if ((uint)(addr - 0xf0) >= 0x10)
+        {
+            _ram[addr] = (byte)value;
+            return;
+        }
+
+        WriteSlow(addr, (byte)value);
+    }
+
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteSlow(int addr, byte value, bool debug = false)
+    {
+
 #if DEBUG || RELEASE
         if (Snes.Debug)
-            AccessCheckSpc(a, value, CpuType.Spc, true);
+            AccessCheckSpc(addr, value, CpuType.Spc, true);
 #endif
 
-        switch (a)
+        switch (addr)
         {
             case 0xf0:
                 return;
@@ -182,37 +251,34 @@ public sealed class SnesApu : ISaveState, IApu
                     Dsp.Write(DspAddr, value);
                 return;
             case >= 0xf4 and <= 0xf7:
-                SpcIO[a - 0xf4] = value;
-                return;
-            case 0xf8 or 0xf9:
-                Timers[0].Target = value;
+                SpcIO[addr - 0xf4] = value;
                 return;
             case >= 0xfa and <= 0xfc:
-                Timers[(a - 0xfa) & 3].Target = value;
+                Timers[(addr - 0xfa) & 3].Target = value;
                 return;
             case >= 0xfd and <= 0xff:
                 return;
         }
 
-        ram[a] = value;
+        _ram[addr] = value;
     }
 
-    public int ReadDebug(int a)
+    public int ReadDebug(int addr)
     {
-        if (a >= 0xffc0)
-            return IplBootrom[a & 0x3f];
-        return ram[a & 0xffff];
+        if (addr >= 0xffc0)
+            return IplBootrom[addr & 0x3f];
+        return _ram[addr & 0xffff];
     }
 
     public int ReadFromSpu(int a)
     {
-        Step();
+        Step(Ppu.Cycles);
         return SpcIO[a & 3];
     }
 
     public void WriteToSpu(int a, int v)
     {
-        Step();
+        Step(Ppu.Cycles);
         CpuIO[a & 3] = (byte)v;
     }
 

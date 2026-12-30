@@ -1,4 +1,7 @@
-﻿namespace Gmulator.Core.Snes;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Gmulator.Core.Snes;
 
 public partial class SnesGsu
 {
@@ -29,9 +32,9 @@ public partial class SnesGsu
 
     private void Branch(bool flag)
     {
-        ushort v = (ushort)ReadValue();
+        ushort value = (ushort)ReadValue();
         if (flag)
-            WriteRegister(15, _registers[15] + (sbyte)v);
+            WriteRegister(15, _registers[15] + (sbyte)value);
     }
 
     private void Jmp(int op)
@@ -478,19 +481,21 @@ public partial class SnesGsu
         ResetFlags();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Plot()
     {
-        if (Alt1)
+        if (!Alt1)
+        {
+            DrawPixel(_registers[1], _registers[2]);
+            _registers[1]++;
+
+        }
+        else
         {
             int value = ReadPixel(_registers[1], _registers[2]);
             _statusFlag = (value & 0x8000) != 0 ? _statusFlag | FS : _statusFlag & ~FS;
             _statusFlag = (value & 0xffff) == 0 ? _statusFlag | FZ : _statusFlag & ~FZ;
             WriteRegister(_dstReg, value);
-        }
-        else
-        {
-            DrawPixel(_registers[1], _registers[2]);
-            _registers[1]++;
         }
         ResetFlags();
     }
@@ -560,6 +565,7 @@ public partial class SnesGsu
         };
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void DrawPixel(int x, int y)
     {
         if (!_plotTransparent && IsTransparent())
@@ -568,25 +574,27 @@ public partial class SnesGsu
         int color = _colorReg;
         if (_plotDither && _colorBpp != 8)
         {
-            if (((x ^ 1) & 1) == 1)
+            if ((x & 1) == 0)
                 color >>= 4;
             color &= 0x0f;
         }
 
-        if (PrimaryCache.X != (x & 0xf8) || PrimaryCache.Y != y)
+        int blockX = x & 0xf8;
+        if (PrimaryCache.X != blockX || PrimaryCache.Y != y)
             FlushPrimaryCache(x, y);
 
         int offsetx = (x & 7) ^ 7;
         PrimaryCache.Pixels[offsetx] = color;
-        PrimaryCache.ValidBits |= (byte)(1 << offsetx);
-        if (PrimaryCache.ValidBits == 0xff)
+        byte valid = (byte)(PrimaryCache.ValidBits | (1 << offsetx));
+        PrimaryCache.ValidBits = valid;
+        if (valid == 0xff)
             FlushPrimaryCache(x, y);
     }
 
     private void FlushPrimaryCache(int x, int y)
     {
         WritePixelCache(ref SecondaryCache);
-        SecondaryCache = PrimaryCache.DeepCopy;
+        (PrimaryCache, SecondaryCache) = (SecondaryCache, PrimaryCache);
         PrimaryCache.ValidBits = 0;
         PrimaryCache.X = x & 0xf8;
         PrimaryCache.Y = y;
@@ -594,32 +602,63 @@ public partial class SnesGsu
 
     private void WritePixelCache(ref PixelCache cache)
     {
-        if (cache.ValidBits == 0)
+        int validBits = cache.ValidBits;
+        if (validBits == 0)
             return;
 
         int tileAddr = GetTileAddr(cache.X, cache.Y);
-        for (int i = 0; i < _colorBpp; i++)
+        ref int px = ref MemoryMarshal.GetArrayDataReference(cache.Pixels);
+        int p0 = px;
+        int p1 = Unsafe.Add(ref px, 1);
+        int p2 = Unsafe.Add(ref px, 2);
+        int p3 = Unsafe.Add(ref px, 3);
+        int p4 = Unsafe.Add(ref px, 4);
+        int p5 = Unsafe.Add(ref px, 5);
+        int p6 = Unsafe.Add(ref px, 6);
+        int p7 = Unsafe.Add(ref px, 7);
+
+        int bpp = _colorBpp;
+        int planeCycles = _clockSelect ? 5 : 6;
+
+        if (validBits == 0xff)
         {
-            int value = 0;
-            for (int x = 0; x < 8; x++)
+            StepCycle(bpp * planeCycles);
+            for (int i = 0; i < bpp; i++)
             {
-                int pixel = cache.Pixels[x];
-                int bit = (pixel >> i) & 1;
-                value |= bit << x;
+                int value = ((p0 >> i) & 1) |
+                    (((p1 >> i) & 1) << 1) |
+                    (((p2 >> i) & 1) << 2) |
+                    (((p3 >> i) & 1) << 3) |
+                    (((p4 >> i) & 1) << 4) |
+                    (((p5 >> i) & 1) << 5) |
+                    (((p6 >> i) & 1) << 6) |
+                    (((p7 >> i) & 1) << 7);
+
+                int addr = tileAddr + ((i >> 1) << 4) + (i & 1);
+                WriteByte(addr, value);
             }
-
-            int index = ((i >> 1) << 4) + (i & 1);
-
-            if (cache.ValidBits != 0xff)
-            {
-                StepCycle(_clockSelect ? 5 : 6);
-                value &= cache.ValidBits;
-                value |= ReadByte(tileAddr + index) & ~cache.ValidBits;
-            }
-
-            StepCycle(_clockSelect ? 5 : 6);
-            WriteByte(tileAddr + index, value);
         }
+        else
+        {
+            int invMask = ~validBits;
+            StepCycle(bpp * planeCycles * 2);
+            for (int i = 0; i < bpp; i++)
+            {
+                int value = ((p0 >> i) & 1) |
+                    (((p1 >> i) & 1) << 1) |
+                    (((p2 >> i) & 1) << 2) |
+                    (((p3 >> i) & 1) << 3) |
+                    (((p4 >> i) & 1) << 4) |
+                    (((p5 >> i) & 1) << 5) |
+                    (((p6 >> i) & 1) << 6) |
+                    (((p7 >> i) & 1) << 7);
+
+                int addr = tileAddr + ((i >> 1) << 4) + (i & 1);
+                value = (value & validBits) | (ReadByte(addr) & invMask);
+                WriteByte(addr, value);
+            }
+        }
+
         cache.ValidBits = 0;
     }
 

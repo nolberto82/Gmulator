@@ -1,4 +1,5 @@
 ﻿using Gmulator.Interfaces;
+using System.Runtime.CompilerServices;
 
 namespace Gmulator.Core.Snes;
 
@@ -32,13 +33,13 @@ public partial class SnesSpc : ISaveState, ICpu
 
     public int StepOverAddr { get; set; }
     public int TestAddr { get; set; }
-    public bool Stepped { get; set; }
 
     public Action Tick { get; set; }
 
     public ulong Cycles => Apu.Cycles;
 
     private SnesApu Apu;
+    private Snes Snes;
 
     public SnesSpc()
     {
@@ -58,14 +59,17 @@ public partial class SnesSpc : ISaveState, ICpu
 
         if (debugState == DebugState.StepSpc)
         {
-            //Snes.Cpu.Step();
             Step();
             return true;
         }
         return false;
     }
 
-    public void SetSnes(Snes snes) => Apu = snes.Apu;
+    public void SetSnes(Snes snes)
+    {
+        Apu = snes.Apu;
+        Snes = snes;
+    }
 
     public ushort GetPage() => (ushort)((PS & FP) != 0 ? 0x100 : 0);
 
@@ -78,25 +82,37 @@ public partial class SnesSpc : ISaveState, ICpu
         return Read(_pc++);
     }
 
-    public byte Read(int a) => Apu.Read(a);
+    public byte Read(int addr) => Apu.Read(addr);
 
-    public void Write(int a, int v) => Apu.Write(a, v);
+    public void Write(int addr, int value) => Apu.Write(addr, value);
 
     public int ReadDebug(int addr) => Apu.ReadDebug(addr);
 
-    private ushort ReadWord(int a) => (ushort)(Read(a) | Read(a + 1) << 8);
+    private ushort ReadWord(int addr) => (ushort)(Read(addr) | Read(addr + 1) << 8);
 
     public byte[] GetRam() => Apu?.Ram;
 
+    public void StepSingle()
+    {
+        Step();
+        Apu.Cycle();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void StepBatch(ulong syncto)
+    {
+        SnesApu apu = Apu;
+        while(apu.Cycles<syncto)
+        {
+            Step();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Step()
     {
 #if DEBUG
-        if (PC == 0x316)
-        {
-            var a = Read(0x100 + SP + 1) | Read(0x100 + SP + 2) << 8;
-            if (a > 0)
-                TestAddr = a;
-        }
+        GetTestAddr();
 #endif
 
         int a1, a2;
@@ -372,10 +388,21 @@ public partial class SnesSpc : ISaveState, ICpu
             case 0xC0: _ps = (byte)(_ps & ~FI); break;
 
             //Other Commands
-            case 0xEF: break;
-            case 0xFF: break;
+            case 0xEF or 0xFF:
+                Idle();
+                break;
         }
-        Stepped = true;
+    }
+
+    private void GetTestAddr()
+    {
+
+        if (PC == 0x316)
+        {
+            var a = Read(0x100 + SP + 1) | Read(0x100 + SP + 2) << 8;
+            if (a > 0)
+                TestAddr = a;
+        }
     }
 
     public int Imm() => ReadOpcode();
@@ -400,18 +427,21 @@ public partial class SnesSpc : ISaveState, ICpu
 
     public int DirIdXInd()
     {
-        var v = ReadOpcode() | GetPage();
+        var addr = ReadOpcode();
+        int page = GetPage();
         Idle();
-        int a = Read(v + X & 0xff);
-        a |= Read(v + X + 1 & 0xff) << 8;
+        int a = Read(((addr + X) & 0xff) | page);
+        a |= Read(((addr + X + 1) & 0xff) | page) << 8;
         return a & 0xffff;
     }
 
     public int DirIndY()
     {
-        var v = ReadOpcode() | GetPage();
-        v = Read(v) | (Read(v + 1) << 8);
-        return (v + Y) & 0xffff;
+        var d = ReadOpcode();
+        int page = GetPage();
+        int addr = Read(d | page) | (Read(((d + 1) & 0xff) | page) << 8);
+        Idle();
+        return (addr + Y) & 0xffff;
     }
 
     public (int, int) IndXY()
@@ -447,23 +477,25 @@ public partial class SnesSpc : ISaveState, ICpu
     {
         int v = ReadOpcode();
         v |= ReadOpcode() << 8;
-        return (v + X) & 0xffff;
-    }
-
-    public ushort AbsIndX()
-    {
-        var (a1, a2) = (ReadOpcode(), ReadOpcode());
-        var b = a1 | a2 << 8;
         Idle();
-        var value = Read(b + X) | Read(b + X + 1 & 0xffff) << 8;
-        return (ushort)value;
+        return (v + X) & 0xffff;
     }
 
     public int AbsY()
     {
         int v = ReadOpcode();
+        Idle();
         v |= ReadOpcode() << 8;
         return (v + Y) & 0xffff;
+    }
+
+    public ushort AbsIndX()
+    {
+        int a1 = ReadOpcode();
+        int a2 = ReadOpcode();
+        var b = a1 | (a2 << 8);
+        Idle();
+        return (ushort)(Read((b + X) & 0xffff) | (Read((b + X + 1) & 0xffff) << 8));
     }
 
     public (int, int) Mbit()
@@ -485,9 +517,9 @@ public partial class SnesSpc : ISaveState, ICpu
         return (a1, high);
     }
 
-    private byte Pop() => Read(++_sp | 0x100);
+    private byte Pop() => Read((++_sp & 0xff) | 0x100);
 
-    private void Push(byte value) => Write(0x100 | _sp--, value);
+    private void Push(byte value) => Write(0x100 | (_sp-- & 0xff), value);
 
     private void SetC(bool value)
     {
@@ -527,7 +559,6 @@ public partial class SnesSpc : ISaveState, ICpu
     {
         Flags[2] = true;
         Flags[5] = true;
-        Stepped = false;
 
         _sp = 0x00;
         _ps = 0x00;

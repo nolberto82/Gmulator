@@ -123,7 +123,8 @@ public partial class GbcCpu
             case 0x72: OpLdWr(HL, _d); break;
             case 0x73: OpLdWr(HL, _e); break;
             case 0x74: OpLdWr(HL, _h); break;
-            case 0x75: Halt = true; PC--; break;
+            case 0x75: OpLdWr(HL, _l); break;
+            case 0x76: Halt = true; PC--; break;
             case 0x77: OpLdWr(HL, _a); break;
             case 0x78: _a = _b; break;
             case 0x79: _a = _c; break;

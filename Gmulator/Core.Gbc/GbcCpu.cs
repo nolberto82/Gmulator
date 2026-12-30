@@ -62,17 +62,17 @@ public partial class GbcCpu : ICpu, ISaveState
     public bool FlagH { get => (AF & FH) == FZ; }
     public bool FlagC { get => (AF & FC) == FC; }
 
-    private int Read0F(int a) => IF;
-    private int ReadFF(int a) => IE;
-    private void Write0F(int a, int v) => IF = v;
-    private void WriteFF(int a, int v) => IE = v;
+    public int Read0F() => IF;
+    public int ReadFF() => IE;
+    public void Write0F(int value) => IF = value;
+    public void WriteFF(int value) => IE = value;
 
 
     private readonly Gbc Gbc;
 
     public GbcMmu Mmu { get; private set; }
 
-    private List<MemoryHandler> MemoryHandlers;
+    private MemoryHandler[] MemoryHandlers;
     public Action Tick { get; set; }
 
 
@@ -82,11 +82,11 @@ public partial class GbcCpu : ICpu, ISaveState
         Mmu = gbc.Mmu;
         GenerateOpInfo();
 
-        gbc.CpuMap.Set(0x00, 0x01, 0xff0f, 0x0ff0f, Read0F, Write0F, RamType.Register, 1);
-        gbc.CpuMap.Set(0x00, 0x01, 0xffff, 0x0ffff, ReadFF, WriteFF, RamType.Register, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff0f, 0x0ff0f, RamType.Register, Kind.IoReg, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xffff, 0x0ffff, RamType.Register, Kind.IoReg, 1);
     }
 
-    public void SetAccess(List<MemoryHandler> handlers) => MemoryHandlers = handlers;
+    public void SetAccess(MemoryHandler[] handlers) => MemoryHandlers = handlers;
 
     public void Reset(bool cgb, bool isbios)
     {
@@ -265,7 +265,7 @@ public partial class GbcCpu : ICpu, ISaveState
         new("","AF",$"{AF:X4}"),
         new("","BC",$"{BC:X4}"),
         new("","DE",$"{DE:X4}"),
-        new("","HL",$"{HL:X4}"),
+        new("-","HL",$"{HL:X4}"),
         new("","SP",$"{SP:X4}"),
     ];
 
@@ -307,10 +307,5 @@ public partial class GbcCpu : ICpu, ISaveState
             case "sp": SP = value; break;
             case "pc": PC = value; break;
         }
-    }
-
-    public int[] GetRegValues()
-    {
-        return Array.Empty<int>();
     }
 }

@@ -76,7 +76,7 @@
             {
                 case 0x2200:
                     _sa1IrqRequest = (v & 0x80) != 0;
-                    _sa1Wait = (v & 0x40) != 0;
+                    Sa1Wait = (v & 0x40) != 0;
                     if ((v & 0x20) == 0 && _sa1Reset)
                         ResetVector();
                     _sa1Reset = (v & 0x20) != 0;

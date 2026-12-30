@@ -2,7 +2,10 @@
 using Gmulator.Interfaces;
 using System.Collections;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
+using static Gmulator.Shared.MemoryMap;
 
 namespace Gmulator.Core.Snes;
 
@@ -77,7 +80,6 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         public int Y = y;
         public int[] Pixels = pixels;
         public int ValidBits = validBits;
-        public readonly PixelCache DeepCopy => new(X, Y, (int[])Pixels.Clone(), ValidBits);
     }
 
     private byte[] _rom;
@@ -146,30 +148,28 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
 
     private void SetMemoryMap(int ramsize)
     {
-        var Mapper = Snes.Mapper;
-        var Ppu = Snes.Ppu;
         var CpuMap = Snes.CpuMap;
 
-        CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff, ReadGsuRam, WriteGsuRam);
-        CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff, ReadGsuRam, WriteGsuRam);
-        CpuMap.Sram(0x70, 0x71, 0x0000, 0xffff, ReadGsuRam, WriteGsuRam);
-        CpuMap.Sram(0xf0, 0xf1, 0x0000, 0xffff, ReadGsuRam, WriteGsuRam);
+        CpuMap.Sram(0x00, 0x3f, 0x6000, 0x7fff);
+        CpuMap.Sram(0x80, 0xbf, 0x6000, 0x7fff);
+        CpuMap.Sram(0x70, 0x71, 0x0000, 0xffff);
+        CpuMap.Sram(0xf0, 0xf1, 0x0000, 0xffff);
 
-        GsuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, ReadPrg, Write);
-        GsuMap.LoRom(0x00, 0x3f, 0x0000, 0x7fff, ReadPrg, Write);
-        GsuMap.LoRom(0x40, 0x5f, 0x0000, 0xffff, ReadPrg, Write);
-        CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, Mapper.Read, Write);
-        CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, Mapper.Read, Write);
-        CpuMap.LoRom(0x40, 0x5f, 0x0000, 0xffff, Mapper.Read, Write);
-        CpuMap.LoRom(0xc0, 0xdf, 0x0000, 0xffff, Mapper.Read, Write);
+        GsuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, _rom.Length);
+        GsuMap.LoRom(0x00, 0x3f, 0x0000, 0x7fff, _rom.Length);
+        GsuMap.LoRom(0x40, 0x5f, 0x0000, 0xffff, _rom.Length);
+        CpuMap.LoRom(0x00, 0x3f, 0x8000, 0xffff, _rom.Length);
+        CpuMap.LoRom(0x80, 0xbf, 0x8000, 0xffff, _rom.Length);
+        CpuMap.LoRom(0x40, 0x5f, 0x0000, 0xffff, _rom.Length);
+        CpuMap.LoRom(0xc0, 0xdf, 0x0000, 0xffff, _rom.Length);
 
-        GsuMap.Sram(0x70, 0x71, 0x0000, ramsize - 1, ReadGsuRam, WriteGsuRam);
+        GsuMap.Sram(0x70, 0x71, 0x0000, ramsize - 1);
 
-        CpuMap.Register(0x00, 0x3f, 0x2000, 0x2fff, Ppu.Read, Ppu.Write);
-        CpuMap.Register(0x80, 0xbf, 0x2000, 0x2fff, Ppu.Read, Ppu.Write);
+        CpuMap.Register(0x00, 0x3f, 0x2000, 0x2fff, Kind.Ppu);
+        CpuMap.Register(0x80, 0xbf, 0x2000, 0x2fff, Kind.Ppu);
 
-        CpuMap.Register(0x00, 0x3f, 0x3000, 0x3fff, ReadIO, WriteIO);
-        CpuMap.Register(0x80, 0xbf, 0x3000, 0x3fff, ReadIO, WriteIO);
+        CpuMap.Register(0x00, 0x3f, 0x3000, 0x3fff, Kind.GsuReg);
+        CpuMap.Register(0x80, 0xbf, 0x3000, 0x3fff, Kind.GsuReg);
     }
 
     public void Reset(int ramsize)
@@ -192,108 +192,115 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         Mmu.Reset(ramsize, Mapper.Name);
     }
 
-    public void Step(ulong cycles, bool step = false)
-    {
-        while (Go && _cycles < cycles)
-        {
-            Exec(step);
-            //_cycles++;
-            if (Snes.DbgState == DebugState.Break)
-                return;
-        }
-
-        if (cycles > _cycles)
-            StepCycle((int)(cycles - _cycles));
-    }
-
-    public void Exec(bool step)
+    public void Step(ulong mastercycles, bool step = false)
     {
         if (Go || step)
         {
+#if !DECKRELEASE
             if (Snes.Debug && Snes.Breakpoints.Count > 0)
             {
+                if (!Snes.Run)
+                {
+                    Snes.Debugger.Execute(PC, CpuType.Gsu);
+                }
+
                 if (Snes.DbgState == DebugState.Break)
                     return;
-
-                if (!Snes.Run && Snes.Debugger.Execute(PC, CpuType.Gsu))
-                {
-                    Snes.DbgState = DebugState.Break;
-                    return;
-                }
             }
 
             if (_opcode == 0x00)
                 TestAddr = PC;
+#endif
+            ref ushort regs = ref MemoryMarshal.GetArrayDataReference(_registers);
 
-            int op = ReadOpcode();
-            switch (op)
+            if (Go && _cycles < mastercycles)
             {
-                case 0x00: Stop(); break;
-                case 0x01: Nop(); break;
-                case 0x02: Cache(); break;
-                case 0x03: Lsr(); break;
-                case 0x04: Rol(); break;
-                case 0x05: Branch(true); break;
-                case 0x06: Branch(((_statusFlag & FS) ^ (_statusFlag & FV)) == 0); break;
-                case 0x07: Branch(((_statusFlag & FS) ^ (_statusFlag & FV)) != 0); break;
-                case 0x08: Branch(!Zero); break;
-                case 0x09: Branch(Zero); break;
-                case 0x0a: Branch(!Sign); break;
-                case 0x0b: Branch(Sign); break;
-                case 0x0c: Branch(!Carry); break;
-                case 0x0d: Branch(Carry); break;
-                case 0x0e: Branch(!Overflow); break;
-                case 0x0f: Branch(Overflow); break;
-                case >= 0x10 and <= 0x1f: To(op); break;
-                case >= 0x20 and <= 0x2f: With(op); break;
-                case >= 0x30 and <= 0x3b: Stw(op); break;
-                case 0x3c: Loop(); break;
-                case 0x3d: AltOne(); break;
-                case 0x3e: AltTwo(); break;
-                case 0x3f: AltThree(); break;
-                case >= 0x40 and <= 0x4b: Ldw(op); break;
-                case 0x4c: Plot(); break;
-                case 0x4d: Swap(); break;
-                case 0x4e: Color(); break;
-                case 0x4f: Not(); break;
-                case >= 0x50 and <= 0x5f: Add(op); break;
-                case >= 0x60 and <= 0x6f: Sub(op & 0x0f); break;
-                case 0x70: Merge(); break;
-                case >= 0x71 and <= 0x7f: And(op); break;
-                case >= 0x80 and <= 0x8f: Mult(op); break;
-                case 0x90: Sbk(); break;
-                case >= 0x91 and <= 0x94: Link(op); break;
-                case 0x95: Sex(); break;
-                case 0x96: Asr(); break;
-                case 0x97: Ror(); break;
-                case >= 0x98 and <= 0x9d: Jmp(op); break;
-                case 0x9e: Lob(); break;
-                case 0x9f: Fmult(); break;
-                case >= 0xa0 and <= 0xaf: Ibt(op); break;
-                case >= 0xb0 and <= 0xbf: From(op & 0x0f); break;
-                case 0xc0: Hib(); break;
-                case >= 0xc1 and <= 0xcf: Or(op & 0x0f); break;
-                case >= 0xd0 and <= 0xde: Inc(op); break;
-                case 0xdf: GetC(); break;
-                case >= 0xe0 and <= 0xee: Dec(op); break;
-                case 0xef: GetB(); break;
-                case >= 0xf0 and <= 0xff: Iwt(op & 0x0f); break;
-                default: break;
+                while (Go && _cycles < mastercycles)
+                {
+                    int op = ReadOpcode();
+                    switch (op)
+                    {
+                        case 0x00: Stop(); break;
+                        case 0x01: Nop(); break;
+                        case 0x02: Cache(); break;
+                        case 0x03: Lsr(); break;
+                        case 0x04: Rol(); break;
+                        case 0x05: Branch(true); break;
+                        case 0x06: Branch(((_statusFlag & FS) ^ (_statusFlag & FV)) == 0); break;
+                        case 0x07: Branch(((_statusFlag & FS) ^ (_statusFlag & FV)) != 0); break;
+                        case 0x08: Branch(!Zero); break;
+                        case 0x09: Branch(Zero); break;
+                        case 0x0a: Branch(!Sign); break;
+                        case 0x0b: Branch(Sign); break;
+                        case 0x0c: Branch(!Carry); break;
+                        case 0x0d: Branch(Carry); break;
+                        case 0x0e: Branch(!Overflow); break;
+                        case 0x0f: Branch(Overflow); break;
+                        case >= 0x10 and <= 0x1f: To(op); break;
+                        case >= 0x20 and <= 0x2f: With(op); break;
+                        case >= 0x30 and <= 0x3b: Stw(op); break;
+                        case 0x3c: Loop(); break;
+                        case 0x3d: AltOne(); break;
+                        case 0x3e: AltTwo(); break;
+                        case 0x3f: AltThree(); break;
+                        case >= 0x40 and <= 0x4b: Ldw(op); break;
+                        case 0x4c: Plot(); break;
+                        case 0x4d: Swap(); break;
+                        case 0x4e: Color(); break;
+                        case 0x4f: Not(); break;
+                        case >= 0x50 and <= 0x5f: Add(op); break;
+                        case >= 0x60 and <= 0x6f: Sub(op & 0x0f); break;
+                        case 0x70: Merge(); break;
+                        case >= 0x71 and <= 0x7f: And(op); break;
+                        case >= 0x80 and <= 0x8f: Mult(op); break;
+                        case 0x90: Sbk(); break;
+                        case >= 0x91 and <= 0x94: Link(op); break;
+                        case 0x95: Sex(); break;
+                        case 0x96: Asr(); break;
+                        case 0x97: Ror(); break;
+                        case >= 0x98 and <= 0x9d: Jmp(op); break;
+                        case 0x9e: Lob(); break;
+                        case 0x9f: Fmult(); break;
+                        case >= 0xa0 and <= 0xaf: Ibt(op); break;
+                        case >= 0xb0 and <= 0xbf: From(op & 0x0f); break;
+                        case 0xc0: Hib(); break;
+                        case >= 0xc1 and <= 0xcf: Or(op & 0x0f); break;
+                        case >= 0xd0 and <= 0xde: Inc(op); break;
+                        case 0xdf: GetC(); break;
+                        case >= 0xe0 and <= 0xee: Dec(op); break;
+                        case 0xef: GetB(); break;
+                        case >= 0xf0 and <= 0xff: Iwt(op & 0x0f); break;
+                        default: break;
+                    }
+
+#if !DECKRELEASE
+                if (Go && Snes.GsuLogger.Logging)
+                    Snes.GsuLogger.Log(Snes.Ppu.HPos);
+#endif
+
+                    if (_r15Changed)
+                        _r15Changed = false;
+                    else
+                        Unsafe.Add(ref regs, 15)++;
+                }
             }
-
-            if (Go && Snes.GsuLogger.Logging)
-                Snes.GsuLogger.Log(Snes.Ppu.HPos);
-
-            if (_r15Changed)
-                _r15Changed = false;
-            else
-                _registers[15]++;
         }
+
+        if (mastercycles > _cycles)
+            StepCycle((int)(mastercycles - _cycles));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void StepCycle(int cycles)
     {
         _cycles += (ulong)cycles;
+        if ((_ramDelay | _romDelay) != 0)
+            StepTimers(cycles);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StepTimers(int cycles)
+    {
         if (_ramDelay != 0)
         {
             _ramDelay -= Math.Min(cycles, _ramDelay);
@@ -320,25 +327,66 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         return ReadPrg(addr);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadByte(int addr)
     {
         addr &= 0xffffff;
-        int b = addr >> 12;
-        RamType = GsuMap.Handlers[b].Type;
-        int value = GsuMap.Handlers[b].Read(addr);
+        ref readonly var h = ref GsuMap.Handlers[addr >> 12];
+        var value = h.Kind switch
+        {
+            Kind.Rom => Mapper.Rom[(h.Offset + (addr & 0xfff)) & h.Mask],
+            Kind.Sram => Snes.Mapper.Sram.Length > 0 ? Snes.Mapper.Sram[(h.Offset + (addr & 0xfff)) & (Snes.Mapper.Sram.Length - 1)] : (byte)0,
+            _ => ReadByteSlow(addr, in h),
+        };
+
+#if !DECKRELEASE
+        RamType = h.Type;
         if (Snes.Debug)
             Snes.Debugger.Watchpoint(addr, value, CpuType.Gsu, false);
-        return Snes.ApplyGameGenieCheats(addr, value);
+#endif
+        return value;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadByteSlow(int addr, in MemoryHandler h)
+    {
+        if (h.Kind == Kind.CheatRom)
+        {
+            byte value = Mapper.Rom[(h.Offset + (addr & 0xfff)) & h.Mask];
+            return Snes.ApplyGameGenieCheats(addr, value);
+        }
+        if (h.Kind == Kind.GsuReg)
+            return ReadRegister(addr);
+
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteByte(int addr, int value)
     {
         addr &= 0xffffff;
-        int b = addr >> 12;
-        RamType = GsuMap.Handlers[b].Type;
-        GsuMap.Handlers[b].Write(addr, value);
+        ref readonly var h = ref GsuMap.Handlers[addr >> 12];
+
+        if (h.Kind == Kind.Sram)
+        {
+            if (Snes.Mapper.Sram.Length > 0)
+                Snes.Mapper.Sram[(h.Offset + (addr & 0xfff)) & (Snes.Mapper.Sram.Length - 1)] = (byte)value;
+            else
+                WriteByteSlow(addr, value, h);
+        }
+
+#if !DECKRELEASE
+        RamType = h.Type;
         if (Snes.Debug)
-            Snes.Debugger.Watchpoint(addr, value, CpuType.Gsu, true);
+            Snes.Debugger.Watchpoint(addr, value, CpuType.Sa1, true);
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteByteSlow(int addr, int value, in MemoryHandler h)
+    {
+        if (h.Kind == Kind.GsuReg)
+            WriteRegister(addr, value);
     }
 
     public int ReadPrg(int addr)
@@ -360,27 +408,15 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         _rom[addr % _rom.Length] = (byte)value;
     }
 
-    public static void Write(int addr, int value)
-    {
-    }
-
-    private int ReadGsuRam(int addr)
-    {
-        return Mmu.ReadByte(addr & Snes.CpuMap.Handlers[addr >> 12].Mask);
-    }
-
-    private void WriteGsuRam(int addr, int value)
-    {
-        Mmu.WriteByte(addr & Snes.CpuMap.Handlers[addr >> 12].Mask, value);
-    }
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ReadOpcode()
     {
-        int v = _opcode;
+        int value = _opcode;
         _opcode = ReadGsuByte();
-        return v;
+        return value;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ReadValue()
     {
         int v = _opcode;
@@ -389,33 +425,34 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         return v;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ReadGsuByte()
     {
-        int addr = PrevPC = _pbr << 16 | _registers[15];
-        ushort cacheAddr = (ushort)(_registers[15] - _cacheBase);
+        ushort r15 = _registers[15];
+        PrevPC = (_pbr << 16) | r15;
+        ushort cacheAddr = (ushort)(r15 - _cacheBase);
+        if (cacheAddr < 512 && _cacheValid[cacheAddr >> 4])
+        {
+            StepCycle(_clockSelect ? 1 : 2);
+            return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_cacheRam), cacheAddr);
+        }
+
+        return ReadGsuByteSlow(PrevPC, cacheAddr);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadGsuByteSlow(int addr, ushort cacheAddr)
+    {
         if (cacheAddr < 512)
         {
-            if (!_cacheValid[cacheAddr >> 4])
-                InitRamCache(cacheAddr & 0xfff0);
-
+            InitRamCache(cacheAddr & 0xfff0);
             StepCycle(_clockSelect ? 1 : 2);
-
             return _cacheRam[cacheAddr];
         }
-        else
-        {
-            if (_pbr <= 0x5f)
-            {
-                WaitRamOperation();
-            }
-            else
-            {
-                WaitRamOperation();
-            }
 
-            StepCycle(_clockSelect ? 5 : 6);
-            return ReadByte(addr);
-        }
+        WaitRamOperation();
+        StepCycle(_clockSelect ? 5 : 6);
+        return ReadByte(addr);
     }
 
     private void InitRamCache(int addr)
@@ -486,7 +523,7 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         }
     }
 
-    public int ReadIO(int addr)
+    public int ReadRegister(int addr)
     {
         switch (addr & 0xffff)
         {
@@ -673,8 +710,8 @@ public partial class SnesGsu(Snes snes) : IConsole, ICpu, IGsu
         new("", "Dst", $"{_dstReg:X2}"),
         new("", "Pbr", $"{_pbr:X2}"),
         new("", "Rom", $"{_romBank:X2}"),
-        new("", "Ram", $"{_ramBank:X2}"),
-        new("-", "Color", $"{_colorReg:X2}"),
+        new("-", "Ram", $"{_ramBank:X2}"),
+        new("", "Color", $"{_colorReg:X2}"),
         new("", "RomB", $"{_romBuffer:X2}"),
         new("", "Sfr", $"{_statusFlag:X4}"),
         new("", "Addr", $"{_ramAddr:X4}"),

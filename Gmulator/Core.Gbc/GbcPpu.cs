@@ -68,8 +68,8 @@ public partial class GbcPpu : IPpu, ISaveState
         _cgbBkgPal = new byte[64];
         _cgbObjPal = new byte[64];
 
-        gbc.CpuMap.Set(0x00, 0x01, 0xff01, 0xff02, Read, Write, RamType.Register, 1);
-        gbc.CpuMap.Set(0x00, 0x01, 0xff40, 0xff70, Read, Write, RamType.Register, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff01, 0xff02, RamType.Register, Kind.IoReg, 1);
+        gbc.CpuMap.Set(0x00, 0x01, 0xff40, 0xff70,RamType.Register, Kind.IoReg, 1);
     }
 
     public void Step(int cycles)
@@ -427,7 +427,7 @@ public partial class GbcPpu : IPpu, ISaveState
         _hdma5 = br.ReadInt32(); _cgbBkgPal = ReadArray<byte>(br, _cgbBkgPal.Length); _cgbObjPal = ReadArray<byte>(br, _cgbObjPal.Length); _screenBuffer = ReadArray<uint>(br, _screenBuffer.Length);
     }
 
-    public List<RegisterInfo> GetState() =>
+    public List<RegisterInfo> GetState() => 
     [
         new("", "Scanline", $"{_ly}"),
         new("FF40", "LCDC", ""),

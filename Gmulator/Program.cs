@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Gmulator;
 
@@ -19,7 +20,12 @@ public partial class Program
         if (Environment.CurrentDirectory == "C:\\WINDOWS\\system32")
             Directory.SetCurrentDirectory($"{AppContext.BaseDirectory}");
 
-#if DECKDEBUG || DECKRELEASE
+
+
+#if DECKDEBUG || DECKRELEASE || DECKRELEASEAOT
+        Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
+        Thread.CurrentThread.Priority = ThreadPriority.Highest;
+
         GuiDeck Gui = new();
         Gui.Init(true);
         Console.WriteLine($"{Environment.CurrentDirectory}");

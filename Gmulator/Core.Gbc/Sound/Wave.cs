@@ -26,7 +26,6 @@ public class Wave : BaseChannel, ISaveState
     {
         CGBEnabled = gbc.GetCGBEnabled;
         Gbc = gbc;
-        gbc.CpuMap.Set(0x00, 0x00, 0xff1a, 0xff1e, Read, Write, RamType.Register, 1);
     }
 
     public int Read(int addr) => addr switch
@@ -72,8 +71,8 @@ public class Wave : BaseChannel, ISaveState
         }
     }
 
-    private int ReadWaveRam(int addr) => WaveRam[addr & 0x0f];
-    private void WriteWaveRam(int addr, int value) => WaveRam[addr & 0x0f] = (byte)value;//Mmu.WriteByte(0xff00 + addr, value);
+    public int ReadWaveRam(int addr) => WaveRam[addr & 0x0f];
+    public void WriteWaveRam(int addr, int value) => WaveRam[addr & 0x0f] = (byte)value;//Mmu.WriteByte(0xff00 + addr, value);
 
     public override void Reset()
     {
@@ -104,8 +103,6 @@ public class Wave : BaseChannel, ISaveState
             Random r = new(Guid.NewGuid().GetHashCode());
             r.NextBytes(WaveRam);
         }
-
-        Gbc.CpuMap.Set(0x00, 0x00, 0xff30, 0xff3f, ReadWaveRam, WriteWaveRam, RamType.Register, 1);
     }
 
     public void Save(BinaryWriter bw)
